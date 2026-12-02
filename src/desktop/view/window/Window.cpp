@@ -1384,10 +1384,30 @@ void CWindow::mapWindow() {
             m_closeableSince = Time::steadyNow() + std::chrono::milliseconds(m_ruleApplicator->static_.noCloseFor.value());
     };
 
-    const bool recheck = m_ruleApplicator->readStaticRules();
+    // A window of a borrowed agent desktop opens on the desktop's borrow workspace, so its rules
+    // are read as there, not on the workspace the human happens to look at (src/actors).
+    const auto BORROWED     = AGENT ? PHLWORKSPACE{} : Actors::borrowWorkspaceOf(m_self.lock());
+    const auto asOnBorrowed = [&](const auto& read) {
+        if (!BORROWED)
+            return read();
+
+        const auto WORKSPACE = m_workspace;
+        const auto MONITOR   = m_monitor;
+        m_workspace          = BORROWED;
+        m_monitor            = BORROWED->m_monitor;
+        const auto RESULT    = read();
+        m_workspace          = WORKSPACE;
+        m_monitor            = MONITOR;
+        return RESULT;
+    };
+
+    const bool recheck = asOnBorrowed([&] { return m_ruleApplicator->readStaticRules(); });
     setStaticProps();
     if (recheck) {
-        m_ruleApplicator->recheckStaticRules();
+        asOnBorrowed([&] {
+            m_ruleApplicator->recheckStaticRules();
+            return true;
+        });
         setStaticProps();
     }
 
@@ -1398,11 +1418,11 @@ void CWindow::mapWindow() {
 
     // A window of a borrowed agent desktop opens on the desktop's borrow workspace, whatever the
     // workspace rules say, and only takes focus when the human is there (src/actors).
-    if (!AGENT) {
-        if (const auto BORROWED = Actors::borrowWorkspaceOf(m_self.lock()); BORROWED && BORROWED == PWORKSPACE) {
+    if (BORROWED) {
+        if (BORROWED == PWORKSPACE) {
             requestedWorkspace = "";
             requestedWorkspaceTarget.reset();
-        } else if (BORROWED) {
+        } else {
             requestedWorkspace       = "";
             requestedWorkspaceTarget = State::Workspace::STarget{
                 .id          = BORROWED->id(),
