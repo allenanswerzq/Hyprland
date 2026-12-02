@@ -1205,9 +1205,20 @@ void CWindow::mapWindow() {
         return;
     }
     auto PWORKSPACE = PMONITOR->m_activeSpecialWorkspace ? PMONITOR->m_activeSpecialWorkspace : PMONITOR->m_activeWorkspace;
-    m_monitor       = PMONITOR;
-    m_workspace     = PWORKSPACE;
-    m_isMapped      = true;
+
+    // A window of a borrowed agent desktop opens on the desktop's borrow workspace, whatever the
+    // workspace rules say, and only takes focus when the human is there (src/actors).
+    const auto BORROWED        = AGENT ? PHLWORKSPACE{} : Actors::borrowWorkspaceOf(m_self.lock());
+    bool       workspaceSilent = false;
+    bool       monitorSilent   = false;
+    if (BORROWED && BORROWED->m_monitor) {
+        workspaceSilent = BORROWED != PWORKSPACE;
+        PWORKSPACE      = BORROWED;
+        PMONITOR        = BORROWED->m_monitor.lock();
+    }
+    m_monitor   = PMONITOR;
+    m_workspace = PWORKSPACE;
+    m_isMapped  = true;
     m_presentation->setAnimatingIn(true);
     const auto METADATA = m_backend->metadata();
     const auto TRAITS   = m_backend->traits();
@@ -1217,12 +1228,9 @@ void CWindow::mapWindow() {
     // check for token
     std::string                              requestedWorkspace = "";
     std::optional<State::Workspace::STarget> requestedWorkspaceTarget;
-    bool                                     workspaceSilent = false;
 
-    bool                                     monitorSilent = false;
-
-    // Initial workspace tokens name human workspaces, so agent windows ignore them.
-    if (*PINITIALWSTRACKING && !AGENT) {
+    // Initial workspace tokens name human workspaces, so agent and borrowed windows ignore them.
+    if (*PINITIALWSTRACKING && !AGENT && !BORROWED) {
         const auto WINDOWENV = getEnv();
         if (WINDOWENV.contains("HL_INITIAL_WORKSPACE_TOKEN")) {
             const auto SZTOKEN = WINDOWENV.at("HL_INITIAL_WORKSPACE_TOKEN");
@@ -1254,7 +1262,7 @@ void CWindow::mapWindow() {
         }
     }
 
-    if (!AGENT && g_pInputManager->m_lastFocusOnLS) // waybar fix
+    if (!AGENT && !workspaceSilent && g_pInputManager->m_lastFocusOnLS) // waybar fix
         g_pInputManager->releaseAllMouseButtons();
 
     // registers the animated vars and stuff
@@ -1280,9 +1288,10 @@ void CWindow::mapWindow() {
         SFullscreenRequestSuppression fullscreenSuppression;
         m_requestSuppression = {};
 
-        // Monitor and workspace rules move windows around the human layout. An agent has
-        // one monitor and one workspace, so agent windows skip them.
-        if (!AGENT && !m_ruleApplicator->static_.monitor.empty()) {
+        // Monitor and workspace rules move windows around the human layout. An agent has one
+        // monitor and one workspace, and a borrowed desktop has its borrow workspace, so both
+        // skip them.
+        if (!AGENT && !BORROWED && !m_ruleApplicator->static_.monitor.empty()) {
             const auto& MONITORSTR = m_ruleApplicator->static_.monitor;
             if (MONITORSTR == "unset")
                 m_monitor = PMONITOR;
@@ -1312,7 +1321,7 @@ void CWindow::mapWindow() {
             }
         }
 
-        if (!AGENT && !m_ruleApplicator->static_.workspace.empty()) {
+        if (!AGENT && !BORROWED && !m_ruleApplicator->static_.workspace.empty()) {
             const auto WORKSPACERQ = m_ruleApplicator->static_.workspace;
             requestedWorkspaceTarget.reset();
 
@@ -1384,30 +1393,10 @@ void CWindow::mapWindow() {
             m_closeableSince = Time::steadyNow() + std::chrono::milliseconds(m_ruleApplicator->static_.noCloseFor.value());
     };
 
-    // A window of a borrowed agent desktop opens on the desktop's borrow workspace, so its rules
-    // are read as there, not on the workspace the human happens to look at (src/actors).
-    const auto BORROWED     = AGENT ? PHLWORKSPACE{} : Actors::borrowWorkspaceOf(m_self.lock());
-    const auto asOnBorrowed = [&](const auto& read) {
-        if (!BORROWED)
-            return read();
-
-        const auto WORKSPACE = m_workspace;
-        const auto MONITOR   = m_monitor;
-        m_workspace          = BORROWED;
-        m_monitor            = BORROWED->m_monitor;
-        const auto RESULT    = read();
-        m_workspace          = WORKSPACE;
-        m_monitor            = MONITOR;
-        return RESULT;
-    };
-
-    const bool recheck = asOnBorrowed([&] { return m_ruleApplicator->readStaticRules(); });
+    const bool recheck = m_ruleApplicator->readStaticRules();
     setStaticProps();
     if (recheck) {
-        asOnBorrowed([&] {
-            m_ruleApplicator->recheckStaticRules();
-            return true;
-        });
+        m_ruleApplicator->recheckStaticRules();
         setStaticProps();
     }
 
@@ -1415,24 +1404,6 @@ void CWindow::mapWindow() {
     // TODO: make some closeable?
     if (CAsyncDialogBox::isAsyncDialogBox(m_backend->pid()))
         m_closeableSince = Time::steadyNow() + std::chrono::years(10 /* Should be enough, no? */);
-
-    // A window of a borrowed agent desktop opens on the desktop's borrow workspace, whatever the
-    // workspace rules say, and only takes focus when the human is there (src/actors).
-    if (BORROWED) {
-        if (BORROWED == PWORKSPACE) {
-            requestedWorkspace = "";
-            requestedWorkspaceTarget.reset();
-        } else {
-            requestedWorkspace       = "";
-            requestedWorkspaceTarget = State::Workspace::STarget{
-                .id          = BORROWED->id(),
-                .address     = BORROWED->addressableName(),
-                .displayName = BORROWED->displayName(),
-                .type        = BORROWED->type(),
-            };
-            workspaceSilent = true;
-        }
-    }
 
     // disallow tiled pinned
     if ((m_state & WINDOW_STATE_PINNED) && !m_target->floating())
@@ -1486,8 +1457,8 @@ void CWindow::mapWindow() {
             workspaceSilent = false;
     }
 
-    // An agent window can only be fullscreen on its agent's monitor.
-    if (m_fullscreenPolicy->requestSuppression().fullscreenOutput || AGENT)
+    // An agent or borrowed window opens on the monitor chosen above.
+    if (m_fullscreenPolicy->requestSuppression().fullscreenOutput || AGENT || BORROWED)
         requestedFSMonitor = MONITOR_INVALID;
     else if (requestedFSMonitor != MONITOR_INVALID) {
         if (const auto PM = State::monitorState()->query().id(requestedFSMonitor).run(); PM)
@@ -1515,6 +1486,7 @@ void CWindow::mapWindow() {
     IPC::Socket2::sock()->postEvent({.event   = "openwindow",
                                      .data    = std::format("{:x},{},{},{}", m_self.lock(), PWORKSPACE->addressableName(), m_metadata->appID(), m_metadata->title()),
                                      .subject = m_self.lock()});
+    Actors::rememberBorrowedWindow(m_self.lock());
     Event::bus()->m_events.window.openEarly.emit(m_self.lock());
 
     if (m_swallowing->activate()) {
@@ -1881,17 +1853,22 @@ void CWindow::commitWindow(bool initialCommit) {
         // try to calculate static rules already for any floats
         m_ruleApplicator->readStaticRules(true);
 
+        const bool     AGENT    = !Actors::humanControls(m_self.lock());
+        const bool     BORROWED = !AGENT && Actors::isBorrowed(m_self.lock());
+        const auto     MONITOR  = AGENT ? Actors::monitorOf(Actors::controllerOf(m_self.lock())) : PHLMONITOR{};
+        const auto     TARGET   = AGENT ? (MONITOR ? MONITOR->m_activeWorkspace : PHLWORKSPACE{}) : Actors::borrowWorkspaceOf(m_self.lock(), false);
+
         const Vector2D predSize = !m_ruleApplicator->static_.floating.value_or(false) // no float rule
                 && !m_target->floating()                                              // not floating
                 && !m_backend->parent()                                               // no parents
                 && !suggestsFloat(true)                                               // should not be floated
             ?
-            g_layoutManager->predictSizeForNewTiledTarget().value_or(Vector2D{}) :
+            (TARGET ? TARGET->space()->predictSizeForNewTiledTarget() : (AGENT || BORROWED ? std::nullopt : g_layoutManager->predictSizeForNewTiledTarget())).value_or(Vector2D{}) :
             Vector2D{};
 
         LOG(Log::DEBUG, "Layout predicts size {} for {}", predSize, m_self.lock());
 
-        m_backend->configure(CBox{{}, predSize}, m_monitor.lock());
+        m_backend->configure(CBox{{}, predSize}, TARGET ? TARGET->m_monitor.lock() : (MONITOR ? MONITOR : m_monitor.lock()));
         return;
     }
 

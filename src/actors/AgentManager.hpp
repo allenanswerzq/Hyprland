@@ -68,7 +68,8 @@ namespace Actors {
         PHLWORKSPACE borrowWorkspace(ActorID agent, bool create);
         // Where a new window of a borrowed desktop opens: with its parent if it has one the human
         // controls, else on the borrow workspace. nullptr for any other window.
-        PHLWORKSPACE                       borrowTargetOf(const PHLWINDOW& window);
+        PHLWORKSPACE                       borrowTargetOf(const PHLWINDOW& window, bool create = true);
+        void                               rememberBorrowedWindow(const PHLWINDOW& window);
 
         std::vector<SP<CWLOutputResource>> proxyOutputResources(const PHLMONITOR& monitor, wl_client* client) const;
 
@@ -105,7 +106,7 @@ namespace Actors {
         void                                        addProxyOutput(SBorrow& borrow, const PHLMONITOR& monitor);
         void                                        removeProxyOutputs(SBorrow& borrow, const PHLMONITOR& onlyMonitor = nullptr);
         void                                        rememberWindow(SBorrow& borrow, const PHLWINDOW& window);
-        void                                        restoreWindow(const SAgentWindow& agentWindow);
+        void                                        restoreWindow(const SAgentWindow& agentWindow, ActorID owner);
 
         void                                        onMonitorAdded(const PHLMONITOR& monitor);
         void                                        onMonitorRemoved(const PHLMONITOR& monitor);
@@ -116,6 +117,7 @@ namespace Actors {
 
         std::unordered_map<ActorID, UP<CAgentSeat>> m_seats;
         std::unordered_map<ActorID, UP<CAgentIPC>>  m_ipc;
+        std::unordered_map<ActorID, PHLWINDOWREF>   m_agentFocus;
         std::vector<SBorrow>                        m_borrows;
         bool                                        m_started = false;
 

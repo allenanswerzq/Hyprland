@@ -92,9 +92,12 @@ namespace Actors {
     // A window the human borrowed from an agent: an agent owns it, and the human controls it.
     bool isBorrowed(const PHLWINDOW& window);
     // Where a new window of a borrowed agent desktop opens: next to its parent, or on the
-    // desktop's borrow workspace (A1 for agent-001), made if missing. nullptr for any other
-    // window.
-    PHLWORKSPACE borrowWorkspaceOf(const PHLWINDOW& window);
+    // desktop's borrow workspace (A1 for agent-001), made if missing when create is true.
+    // nullptr for any other window.
+    PHLWORKSPACE borrowWorkspaceOf(const PHLWINDOW& window, bool create = true);
+    // Remembers how a window opening while borrowed floats or tiles and which tags it carries,
+    // before any human Lua hooks can change them, so returning the desktop restores them.
+    void rememberBorrowedWindow(const PHLWINDOW& window);
     // The tags a borrowed window carries, for example "borrowed" and "agent-001".
     std::vector<std::string> borrowTags(ActorID owner);
 

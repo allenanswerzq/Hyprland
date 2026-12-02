@@ -146,8 +146,13 @@ bool Actors::isBorrowed(const PHLWINDOW& window) {
     return window && isAgent(window->owner()) && humanControls(window);
 }
 
-PHLWORKSPACE Actors::borrowWorkspaceOf(const PHLWINDOW& window) {
-    return g_pAgentManager ? g_pAgentManager->borrowTargetOf(window) : nullptr;
+PHLWORKSPACE Actors::borrowWorkspaceOf(const PHLWINDOW& window, bool create) {
+    return g_pAgentManager ? g_pAgentManager->borrowTargetOf(window, create) : nullptr;
+}
+
+void Actors::rememberBorrowedWindow(const PHLWINDOW& window) {
+    if (g_pAgentManager)
+        g_pAgentManager->rememberBorrowedWindow(window);
 }
 
 std::vector<std::string> Actors::borrowTags(ActorID owner) {

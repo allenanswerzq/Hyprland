@@ -19,6 +19,8 @@
 #include "../devices/IKeyboard.hpp"
 #include "../event/EventBus.hpp"
 #include "../ipc/s2/S2.hpp"
+#include "../layout/LayoutManager.hpp"
+#include "../layout/target/Target.hpp"
 #include "../managers/SeatManager.hpp"
 #include "../managers/input/InputManager.hpp"
 #include "../output/Monitor.hpp"
@@ -103,6 +105,20 @@ static void setBorrowTags(const PHLWINDOW& window, ActorID owner, bool borrowed)
     }
 }
 
+// Explicit tags the window carries on its own, without rule tags (trailing '*') or borrow tags.
+static std::set<std::string> ownTagsOf(const PHLWINDOW& window, ActorID owner) {
+    const auto            BORROW_TAGS = borrowTags(owner);
+    std::set<std::string> tags;
+
+    for (const auto& tag : window->m_ruleApplicator->m_tagKeeper.getTags()) {
+        if (tag.ends_with('*') || std::ranges::contains(BORROW_TAGS, tag))
+            continue;
+
+        tags.emplace(tag);
+    }
+    return tags;
+}
+
 // An empty borrow workspace on screen gives way to the workspace its monitor showed before,
 // as "workspace previous" does. Hyprland removes the empty workspace once it is off screen.
 static void leaveEmptyWorkspace(const PHLWORKSPACE& workspace) {
@@ -150,6 +166,7 @@ CAgentManager::~CAgentManager() {
         removeProxyOutputs(borrow);
     }
 
+    m_agentFocus.clear();
     m_borrows.clear();
     m_ipc.clear();
     m_seats.clear();
@@ -260,15 +277,23 @@ PHLWORKSPACE CAgentManager::borrowWorkspace(ActorID agent, bool create) {
     return State::workspaceState()->createNamed(NAME, MONITOR, NAME, false);
 }
 
-PHLWORKSPACE CAgentManager::borrowTargetOf(const PHLWINDOW& window) {
+PHLWORKSPACE CAgentManager::borrowTargetOf(const PHLWINDOW& window, bool create) {
     if (!Actors::isBorrowed(window) || !g_pActorRegistry->desktopBorrowed(window->owner()))
         return nullptr;
 
     // A dialog opens next to its app.
-    if (const auto PARENT = window->backend().parent(); PARENT && PARENT->m_workspace && humanControls(PARENT))
+    if (const auto PARENT = window->backend().parent(); PARENT && PARENT->m_workspace && PARENT->m_workspace->m_monitor && humanControls(PARENT))
         return PARENT->m_workspace;
 
-    return borrowWorkspace(window->owner(), true);
+    return borrowWorkspace(window->owner(), create);
+}
+
+void CAgentManager::rememberBorrowedWindow(const PHLWINDOW& window) {
+    if (!Actors::isBorrowed(window))
+        return;
+
+    if (const auto BORROW = borrowOf(clientOf(window)); BORROW)
+        rememberWindow(*BORROW, window);
 }
 
 std::expected<void, std::string> CAgentManager::borrowDesktop(ActorID agent) {
@@ -284,6 +309,10 @@ std::expected<void, std::string> CAgentManager::borrowDesktop(ActorID agent) {
 
     const auto SEAT    = seat(agent);
     const auto FOCUSED = SEAT ? SEAT->focusedWindow() : nullptr;
+    if (FOCUSED)
+        m_agentFocus[agent] = FOCUSED;
+    else
+        m_agentFocus.erase(agent);
 
     // From here on, a client of the agent that opens a window joins the borrow (onWindowCreated).
     g_pActorRegistry->setDesktopBorrowed(agent, true);
@@ -351,6 +380,10 @@ std::expected<void, std::string> CAgentManager::returnDesktop(ActorID agent) {
     if (!WORKSPACE)
         return std::unexpected("the agent's desktop is not available");
 
+    const auto HUMAN_FOCUSED = Desktop::focusState()->window();
+    const auto SAVED_FOCUS   = m_agentFocus.contains(agent) ? m_agentFocus.at(agent).lock() : nullptr;
+    m_agentFocus.erase(agent);
+
     // First, so no client joins while the others go back.
     g_pActorRegistry->setDesktopBorrowed(agent, false);
 
@@ -363,6 +396,17 @@ std::expected<void, std::string> CAgentManager::returnDesktop(ActorID agent) {
 
     for (const auto& client : clients) {
         returnClient(client, agent, WORKSPACE);
+    }
+
+    // The agent gets back the window it had focused before the borrow, or one now on its desktop.
+    if (const auto SEAT = seat(agent); SEAT && !SEAT->focusedWindow()) {
+        auto focus = SAVED_FOCUS && Desktop::View::validMapped(SAVED_FOCUS) && SAVED_FOCUS->m_workspace == WORKSPACE ? SAVED_FOCUS : nullptr;
+        if (!focus && HUMAN_FOCUSED && Desktop::View::validMapped(HUMAN_FOCUSED) && HUMAN_FOCUSED->m_workspace == WORKSPACE)
+            focus = HUMAN_FOCUSED;
+        if (!focus)
+            focus = WORKSPACE->getFirstWindow();
+        if (focus)
+            SEAT->focusWindow(focus);
     }
 
     postDesktopEvent(agent, "returndesktop");
@@ -408,28 +452,36 @@ void CAgentManager::rememberWindow(SBorrow& borrow, const PHLWINDOW& window) {
     borrow.windows.emplace_back(SAgentWindow{
         .window   = window,
         .floating = window->isFloating(),
-        .tags     = window->m_ruleApplicator->m_tagKeeper.getTags(),
+        .tags     = ownTagsOf(window, borrow.owner),
     });
 }
 
-void CAgentManager::restoreWindow(const SAgentWindow& agentWindow) {
+void CAgentManager::restoreWindow(const SAgentWindow& agentWindow, ActorID owner) {
     const auto WINDOW = agentWindow.window.lock();
     if (!WINDOW || !WINDOW->mapped())
         return;
 
+    if (!agentWindow.floating)
+        WINDOW->m_state &= ~Desktop::View::WINDOW_STATE_PINNED;
+
     if (WINDOW->isFloating() != agentWindow.floating)
         Config::Actions::floatWindow(agentWindow.floating ? Config::Actions::TOGGLE_ACTION_ENABLE : Config::Actions::TOGGLE_ACTION_DISABLE, WINDOW);
 
-    auto& keeper = WINDOW->m_ruleApplicator->m_tagKeeper;
-    if (keeper.getTags() == agentWindow.tags)
-        return;
-
-    keeper.clearTags();
+    auto&                    keeper  = WINDOW->m_ruleApplicator->m_tagKeeper;
+    const auto               CURRENT = ownTagsOf(WINDOW, owner);
+    std::vector<std::string> stale;
+    for (const auto& tag : CURRENT) {
+        if (!agentWindow.tags.contains(tag))
+            stale.emplace_back(tag);
+    }
+    for (const auto& tag : stale)
+        keeper.applyTag("-" + tag);
     for (const auto& tag : agentWindow.tags) {
-        keeper.applyTag("+" + tag);
+        if (!CURRENT.contains(tag))
+            keeper.applyTag("+" + tag);
     }
 
-    WINDOW->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_TAG);
+    WINDOW->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_ALL);
     WINDOW->presentation().refreshValues();
 }
 
@@ -437,6 +489,9 @@ bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORK
     const auto BORROW = borrowOf(client);
     if (!BORROW)
         return false;
+
+    if (const auto DRAG = g_layoutManager->dragController()->target(); DRAG && clientOf(DRAG->window()) == client)
+        g_layoutManager->endDragTarget();
 
     // The human seat lets go first, so no human focus or grab points at an agent client. The
     // grab ends first, because ending a popup grab can focus the popup's parent again.
@@ -462,8 +517,12 @@ bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORK
     const auto WINDOWS = windowsOf(client);
     moveClientWindows(client, workspace);
 
+    for (const auto& w : WINDOWS) {
+        setBorrowTags(w, owner, false);
+    }
+
     for (const auto& agentWindow : BORROW->windows) {
-        restoreWindow(agentWindow);
+        restoreWindow(agentWindow, owner);
     }
 
     // The proxies go last: the windows left the human monitors through them.
@@ -471,7 +530,6 @@ bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORK
     std::erase_if(m_borrows, [client](const auto& other) { return other.client == client; });
 
     for (const auto& w : WINDOWS) {
-        setBorrowTags(w, owner, false);
         IPC::Socket2::sock()->postEvent({.event = "returnwindow", .data = std::format("{:x}", rc<uintptr_t>(w.get())), .subject = owner});
     }
 
@@ -590,17 +648,13 @@ void CAgentManager::onWindowOpened(const PHLWINDOW& window) {
     if (!Actors::isBorrowed(window))
         return;
 
-    // A window that opened while borrowed goes back as it opened.
-    if (const auto BORROW = borrowOf(clientOf(window)); BORROW)
-        rememberWindow(*BORROW, window);
-
     // A borrowed window that opened out of the human's sight asks for attention, so the bar shows
     // its workspace.
     if (!window->m_workspace)
         return;
 
     const auto MONITOR = window->m_workspace->m_monitor.lock();
-    if (MONITOR && MONITOR->m_activeWorkspace == window->m_workspace)
+    if (MONITOR && MONITOR->m_activeWorkspace == window->m_workspace && !MONITOR->m_activeSpecialWorkspace)
         return;
 
     window->markUrgent();

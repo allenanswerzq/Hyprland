@@ -340,7 +340,7 @@ std::optional<PHLWINDOW> Internal::windowFromUpval(lua_State* L, int idx) {
     if (lua_isnil(L, lua_upvalueindex(idx)))
         return std::nullopt;
 
-    return Desktop::viewState()->query().selector(lua_tostring(L, lua_upvalueindex(idx))).runWindow();
+    return resolveWindowStr(lua_tostring(L, lua_upvalueindex(idx)));
 }
 
 void Internal::pushWindowUpval(lua_State* L, int tableIdx) {
@@ -449,6 +449,14 @@ int Internal::checkResult(lua_State* L, const CA::ActionResult& r) {
 PHLMONITOR Internal::resolveMonitorStr(const std::string& args) {
     auto mon = State::monitorState()->query().relativeTo(Desktop::focusState()->monitor()).configString(args).run();
     return mon;
+}
+
+PHLWINDOW Internal::resolveWindowStr(const char* selector) {
+    if (!selector)
+        return nullptr;
+
+    const auto WINDOW = Desktop::viewState()->query().selector(selector).runWindow();
+    return Actors::humanSees(WINDOW) ? WINDOW : nullptr;
 }
 
 std::string Internal::getSourceInfo(lua_State* L, int stackLevel) {
