@@ -2,6 +2,7 @@
 
 #include <expected>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -80,10 +81,20 @@ namespace Actors {
             PHLMONITORREF         monitor;
         };
 
+        // A window as it was on the agent's desktop, floating or tiled and with its tags, for the
+        // return to give it back that way: the human's workspaces may float it, and the human's
+        // config may tag it.
+        struct SAgentWindow {
+            PHLWINDOWREF          window;
+            bool                  floating = false;
+            std::set<std::string> tags;
+        };
+
         struct SBorrow {
             wl_client*                client = nullptr;
             ActorID                   owner  = HUMAN_ACTOR_ID;
             std::vector<SProxyOutput> outputs;
+            std::vector<SAgentWindow> windows;
         };
 
         SBorrow*                                    borrowOf(const wl_client* client);
@@ -93,6 +104,8 @@ namespace Actors {
         bool                                        returnClient(wl_client* client, ActorID owner, const PHLWORKSPACE& workspace);
         void                                        addProxyOutput(SBorrow& borrow, const PHLMONITOR& monitor);
         void                                        removeProxyOutputs(SBorrow& borrow, const PHLMONITOR& onlyMonitor = nullptr);
+        void                                        rememberWindow(SBorrow& borrow, const PHLWINDOW& window);
+        void                                        restoreWindow(const SAgentWindow& agentWindow);
 
         void                                        onMonitorAdded(const PHLMONITOR& monitor);
         void                                        onMonitorRemoved(const PHLMONITOR& monitor);

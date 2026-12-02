@@ -32,7 +32,9 @@ workspace rules. A window that opens out of the human's sight is marked urgent.
 Clients that never open a window, such as a virtual keyboard, a screenshot tool or a screen
 recorder, stay with the agent, so agent input tools and capture keep working. `hyprctl actor
 return agent-001` gives every borrowed client back and moves its windows to the agent's
-monitor. The human socket2 and the agent's socket2 get `borrowdesktop` and `returndesktop`
+monitor, floating or tiled and with the tags each had when it was borrowed, or when it opened
+during the borrow: the human's workspaces and config may have floated or tagged it, and the
+human's config hears nothing of the agent's desktop to undo that. The human socket2 and the agent's socket2 get `borrowdesktop` and `returndesktop`
 with the agent's name, and the agent's `monitors` and `clients` report `borrowed`.
 
 ## Layers

@@ -392,8 +392,45 @@ bool CAgentManager::borrowClient(wl_client* client, ActorID owner) {
         addProxyOutput(m_borrows.back(), m);
     }
 
+    for (const auto& w : windowsOf(client)) {
+        if (w->mapped())
+            rememberWindow(m_borrows.back(), w);
+    }
+
     LOG(Log::DEBUG, "The human borrowed client {:x} of agent {}", rc<uintptr_t>(client), owner);
     return true;
+}
+
+void CAgentManager::rememberWindow(SBorrow& borrow, const PHLWINDOW& window) {
+    if (std::ranges::any_of(borrow.windows, [&window](const auto& other) { return other.window == window; }))
+        return;
+
+    borrow.windows.emplace_back(SAgentWindow{
+        .window   = window,
+        .floating = window->isFloating(),
+        .tags     = window->m_ruleApplicator->m_tagKeeper.getTags(),
+    });
+}
+
+void CAgentManager::restoreWindow(const SAgentWindow& agentWindow) {
+    const auto WINDOW = agentWindow.window.lock();
+    if (!WINDOW || !WINDOW->mapped())
+        return;
+
+    if (WINDOW->isFloating() != agentWindow.floating)
+        Config::Actions::floatWindow(agentWindow.floating ? Config::Actions::TOGGLE_ACTION_ENABLE : Config::Actions::TOGGLE_ACTION_DISABLE, WINDOW);
+
+    auto& keeper = WINDOW->m_ruleApplicator->m_tagKeeper;
+    if (keeper.getTags() == agentWindow.tags)
+        return;
+
+    keeper.clearTags();
+    for (const auto& tag : agentWindow.tags) {
+        keeper.applyTag("+" + tag);
+    }
+
+    WINDOW->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_TAG);
+    WINDOW->presentation().refreshValues();
 }
 
 bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORKSPACE& workspace) {
@@ -424,6 +461,10 @@ bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORK
 
     const auto WINDOWS = windowsOf(client);
     moveClientWindows(client, workspace);
+
+    for (const auto& agentWindow : BORROW->windows) {
+        restoreWindow(agentWindow);
+    }
 
     // The proxies go last: the windows left the human monitors through them.
     removeProxyOutputs(*BORROW);
@@ -546,9 +587,16 @@ void CAgentManager::onWindowCreated(const PHLWINDOW& window) {
 }
 
 void CAgentManager::onWindowOpened(const PHLWINDOW& window) {
+    if (!Actors::isBorrowed(window))
+        return;
+
+    // A window that opened while borrowed goes back as it opened.
+    if (const auto BORROW = borrowOf(clientOf(window)); BORROW)
+        rememberWindow(*BORROW, window);
+
     // A borrowed window that opened out of the human's sight asks for attention, so the bar shows
     // its workspace.
-    if (!Actors::isBorrowed(window) || !window->m_workspace)
+    if (!window->m_workspace)
         return;
 
     const auto MONITOR = window->m_workspace->m_monitor.lock();
