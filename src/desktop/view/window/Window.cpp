@@ -1396,6 +1396,24 @@ void CWindow::mapWindow() {
     if (CAsyncDialogBox::isAsyncDialogBox(m_backend->pid()))
         m_closeableSince = Time::steadyNow() + std::chrono::years(10 /* Should be enough, no? */);
 
+    // A window of a borrowed agent desktop opens on the desktop's borrow workspace, whatever the
+    // workspace rules say, and only takes focus when the human is there (src/actors).
+    if (!AGENT) {
+        if (const auto BORROWED = Actors::borrowWorkspaceOf(m_self.lock()); BORROWED && BORROWED == PWORKSPACE) {
+            requestedWorkspace = "";
+            requestedWorkspaceTarget.reset();
+        } else if (BORROWED) {
+            requestedWorkspace       = "";
+            requestedWorkspaceTarget = State::Workspace::STarget{
+                .id          = BORROWED->id(),
+                .address     = BORROWED->addressableName(),
+                .displayName = BORROWED->displayName(),
+                .type        = BORROWED->type(),
+            };
+            workspaceSilent = true;
+        }
+    }
+
     // disallow tiled pinned
     if ((m_state & WINDOW_STATE_PINNED) && !m_target->floating())
         m_state &= ~WINDOW_STATE_PINNED;

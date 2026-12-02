@@ -3,7 +3,6 @@
 #include "ActorRegistry.hpp"
 #include "AgentManager.hpp"
 
-#include "../desktop/state/ViewState.hpp"
 #include "../helpers/MiscFunctions.hpp"
 #include "../ipc/s1/S1.hpp"
 
@@ -15,7 +14,8 @@ using namespace Actors;
 using namespace IPC::Socket1;
 using namespace Hyprutils::String;
 
-// hyprctl actors: every actor with its Wayland socket and how many clients it has.
+// hyprctl actors: every actor with its Wayland socket, how many clients it has, and whether the
+// human borrowed its desktop.
 static SResponse actorsRequest(const SRequest& request) {
     const bool JSON = request.format == FORMAT_JSON;
     if (!g_pActorRegistry)
@@ -32,9 +32,11 @@ static SResponse actorsRequest(const SRequest& request) {
     "kind": "{}",
     "name": "{}",
     "waylandSocket": "{}",
-    "clients": {}
+    "clients": {},
+    "borrowed": {}
 }},)#",
-                actor.id, actorKindToString(actor.kind), escapeJSONStrings(actor.name), escapeJSONStrings(actor.waylandSocket), g_pActorRegistry->clientCount(actor.id));
+                actor.id, actorKindToString(actor.kind), escapeJSONStrings(actor.name), escapeJSONStrings(actor.waylandSocket), g_pActorRegistry->clientCount(actor.id),
+                g_pActorRegistry->desktopBorrowed(actor.id) ? "true" : "false");
         }
 
         if (result.ends_with(','))
@@ -44,15 +46,15 @@ static SResponse actorsRequest(const SRequest& request) {
     }
 
     for (const auto& actor : g_pActorRegistry->actors()) {
-        result += std::format("Actor {} ({}):\n\tkind: {}\n\twaylandSocket: {}\n\tclients: {}\n\n", actor.name, actor.id, actorKindToString(actor.kind), actor.waylandSocket,
-                              g_pActorRegistry->clientCount(actor.id));
+        result += std::format("Actor {} ({}):\n\tkind: {}\n\twaylandSocket: {}\n\tclients: {}\n\tborrowed: {}\n\n", actor.name, actor.id, actorKindToString(actor.kind),
+                              actor.waylandSocket, g_pActorRegistry->clientCount(actor.id), sc<int>(g_pActorRegistry->desktopBorrowed(actor.id)));
     }
 
     return result;
 }
 
-// hyprctl actor borrow <window> and hyprctl actor return <window>. The window is any window
-// selector, for example address:0x1234.
+// hyprctl actor borrow <agent> and hyprctl actor return <agent>, for example agent-001: the
+// human takes the agent's whole desktop, or gives it back.
 static SResponse actorRequest(const SRequest& request) {
     CVarList   vars(request.command, 0, ' ');
 
@@ -63,16 +65,16 @@ static SResponse actorRequest(const SRequest& request) {
     };
 
     if (vars.size() != 3 || (vars[1] != "borrow" && vars[1] != "return"))
-        return RESULT(std::unexpected("usage: actor borrow|return <window>"));
+        return RESULT(std::unexpected("usage: actor borrow|return <agent>"));
 
-    if (!g_pAgentManager)
+    if (!g_pAgentManager || !g_pActorRegistry)
         return RESULT(std::unexpected("there are no agents"));
 
-    const auto WINDOW = Desktop::viewState()->query().selector(vars[2]).runWindow();
-    if (!WINDOW)
-        return RESULT(std::unexpected("window not found"));
+    const auto ACTOR = g_pActorRegistry->actorByName(vars[2]);
+    if (!ACTOR || ACTOR->kind != eActorKind::AGENT)
+        return RESULT(std::unexpected(std::format("no agent {}", vars[2])));
 
-    return RESULT(vars[1] == "borrow" ? g_pAgentManager->borrow(WINDOW) : g_pAgentManager->returnWindow(WINDOW));
+    return RESULT(vars[1] == "borrow" ? g_pAgentManager->borrowDesktop(ACTOR->id) : g_pAgentManager->returnDesktop(ACTOR->id));
 }
 
 void Actors::registerCommands(CSocket1& socket) {

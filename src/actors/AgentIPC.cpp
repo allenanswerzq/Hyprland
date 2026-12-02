@@ -1,5 +1,6 @@
 #include "AgentIPC.hpp"
 
+#include "ActorRegistry.hpp"
 #include "Actors.hpp"
 #include "AgentManager.hpp"
 #include "AgentSeat.hpp"
@@ -75,12 +76,24 @@ static std::vector<PHLWINDOW> controlledWindows(ActorID actor) {
     return windows;
 }
 
-static PHLWINDOW controlledWindow(ActorID actor, std::string_view address) {
+// The agent's windows the human borrowed. They are on the human's desktop, so the agent can
+// see that they exist, but not drive them.
+static std::vector<PHLWINDOW> borrowedWindows(ActorID actor) {
+    std::vector<PHLWINDOW> windows;
+    for (const auto& w : Desktop::windowState()->windows()) {
+        if (w->mapped() && w->owner() == actor && isBorrowed(w))
+            windows.emplace_back(w);
+    }
+
+    return windows;
+}
+
+static PHLWINDOW windowAt(const std::vector<PHLWINDOW>& windows, std::string_view address) {
     const auto ADDRESS = parseAddress(address);
     if (!ADDRESS)
         return nullptr;
 
-    for (const auto& w : controlledWindows(actor)) {
+    for (const auto& w : windows) {
         if (rc<uintptr_t>(w.get()) == *ADDRESS)
             return w;
     }
@@ -88,17 +101,22 @@ static PHLWINDOW controlledWindow(ActorID actor, std::string_view address) {
     return nullptr;
 }
 
+static bool desktopBorrowed(ActorID actor) {
+    return g_pActorRegistry && g_pActorRegistry->desktopBorrowed(actor);
+}
+
 static CAgentSeat* seatOf(ActorID actor) {
     return g_pAgentManager ? g_pAgentManager->seat(actor) : nullptr;
 }
 
 // Positions are relative to the agent's monitor, so every agent sees a desktop at 0,0.
-static std::string windowData(const PHLWINDOW& w, bool json, bool focused) {
+// A borrowed window is not on the agent's monitor, so it has no position or workspace there.
+static std::string windowData(const PHLWINDOW& w, bool json, bool focused, bool borrowed) {
     const auto MONITOR   = w->m_monitor.lock();
     const auto ORIGIN    = MONITOR ? MONITOR->m_position : Vector2D{};
-    const auto POSITION  = w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL) - ORIGIN;
+    const auto POSITION  = borrowed ? Vector2D{-1, -1} : w->position(Desktop::View::IGeometric::GEOMETRIC_GOAL) - ORIGIN;
     const auto SIZE      = w->size(Desktop::View::IGeometric::GEOMETRIC_GOAL);
-    const auto WORKSPACE = w->m_workspace ? w->m_workspace->addressableName() : std::string{};
+    const auto WORKSPACE = !borrowed && w->m_workspace ? w->m_workspace->addressableName() : std::string{};
 
     if (json) {
         return std::format(R"#({{
@@ -112,22 +130,24 @@ static std::string windowData(const PHLWINDOW& w, bool json, bool focused) {
     "initialClass": "{}",
     "initialTitle": "{}",
     "pid": {},
-    "focused": {}
+    "focused": {},
+    "borrowed": {}
 }})#",
                            rc<uintptr_t>(w.get()), sc<int>(POSITION.x), sc<int>(POSITION.y), sc<int>(SIZE.x), sc<int>(SIZE.y), escapeJSONStrings(WORKSPACE),
                            w->isFloating() ? "true" : "false", escapeJSONStrings(w->metadata().appID()), escapeJSONStrings(w->metadata().title()),
-                           escapeJSONStrings(w->metadata().initialAppID()), escapeJSONStrings(w->metadata().initialTitle()), w->backend().pid(), focused ? "true" : "false");
+                           escapeJSONStrings(w->metadata().initialAppID()), escapeJSONStrings(w->metadata().initialTitle()), w->backend().pid(), focused ? "true" : "false",
+                           borrowed ? "true" : "false");
     }
 
     return std::format("Window {:x} -> {}:\n\tat: {},{}\n\tsize: {},{}\n\tworkspace: {}\n\tfloating: {}\n\tclass: {}\n\ttitle: {}\n\tinitialClass: {}\n\tinitialTitle: "
-                       "{}\n\tpid: {}\n\tfocused: {}\n\n",
+                       "{}\n\tpid: {}\n\tfocused: {}\n\tborrowed: {}\n\n",
                        rc<uintptr_t>(w.get()), w->metadata().title(), sc<int>(POSITION.x), sc<int>(POSITION.y), sc<int>(SIZE.x), sc<int>(SIZE.y), WORKSPACE,
                        sc<int>(w->isFloating()), w->metadata().appID(), w->metadata().title(), w->metadata().initialAppID(), w->metadata().initialTitle(), w->backend().pid(),
-                       sc<int>(focused));
+                       sc<int>(focused), sc<int>(borrowed));
 }
 
 // The agent's monitor, at 0,0 like every agent monitor its clients see.
-static std::string monitorData(const PHLMONITOR& m, bool json) {
+static std::string monitorData(const PHLMONITOR& m, bool json, bool borrowed) {
     const auto WORKSPACE = m->m_activeWorkspace ? m->m_activeWorkspace->addressableName() : std::string{};
 
     if (json) {
@@ -142,14 +162,15 @@ static std::string monitorData(const PHLMONITOR& m, bool json) {
     "scale": {:.2f},
     "transform": {},
     "activeWorkspace": "{}",
-    "focused": true
+    "focused": true,
+    "borrowed": {}
 }}])#",
                            m->m_id, escapeJSONStrings(m->m_name), sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, m->m_scale, sc<int>(m->m_transform),
-                           escapeJSONStrings(WORKSPACE));
+                           escapeJSONStrings(WORKSPACE), borrowed ? "true" : "false");
     }
 
-    return std::format("Monitor {} (ID {}):\n\t{}x{}@{:.5f} at 0x0\n\tactive workspace: {}\n\tscale: {:.2f}\n\ttransform: {}\n\tfocused: yes\n\n", m->m_name, m->m_id,
-                       sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, WORKSPACE, m->m_scale, sc<int>(m->m_transform));
+    return std::format("Monitor {} (ID {}):\n\t{}x{}@{:.5f} at 0x0\n\tactive workspace: {}\n\tscale: {:.2f}\n\ttransform: {}\n\tfocused: yes\n\tborrowed: {}\n\n", m->m_name,
+                       m->m_id, sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, WORKSPACE, m->m_scale, sc<int>(m->m_transform), borrowed ? "yes" : "no");
 }
 
 std::expected<UP<CAgentIPC>, std::string> CAgentIPC::create(ActorID actor, std::string directory) {
@@ -210,10 +231,11 @@ void CAgentIPC::registerCommands() {
             if (!MONITOR)
                 return JSON ? "[]" : "no monitor";
 
-            return monitorData(MONITOR, JSON);
+            return monitorData(MONITOR, JSON, desktopBorrowed(ACTOR));
         },
     });
 
+    // The agent's own windows, then those the human borrowed, marked as such.
     m_requests->registerCommand({
         .name    = "clients",
         .match   = COMMAND_MATCH_EXACT,
@@ -227,7 +249,14 @@ void CAgentIPC::registerCommands() {
             for (const auto& w : controlledWindows(ACTOR)) {
                 if (JSON && !first)
                     result += ",";
-                result += windowData(w, JSON, w == FOCUSED);
+                result += windowData(w, JSON, w == FOCUSED, false);
+                first = false;
+            }
+
+            for (const auto& w : borrowedWindows(ACTOR)) {
+                if (JSON && !first)
+                    result += ",";
+                result += windowData(w, JSON, false, true);
                 first = false;
             }
 
@@ -248,7 +277,7 @@ void CAgentIPC::registerCommands() {
             if (!FOCUSED || controllerOf(FOCUSED) != ACTOR)
                 return JSON ? "{}" : "Invalid";
 
-            return windowData(FOCUSED, JSON, true);
+            return windowData(FOCUSED, JSON, true, false);
         },
     });
 
@@ -277,9 +306,9 @@ void CAgentIPC::registerCommands() {
             if (DISPATCHER != "focuswindow" && DISPATCHER != "closewindow")
                 return std::format("unknown dispatcher {}", DISPATCHER);
 
-            const auto WINDOW = controlledWindow(ACTOR, VALUE);
+            const auto WINDOW = windowAt(controlledWindows(ACTOR), VALUE);
             if (!WINDOW)
-                return "no such window";
+                return windowAt(borrowedWindows(ACTOR), VALUE) ? "borrowed by the human" : "no such window";
 
             if (DISPATCHER == "focuswindow")
                 SEAT->focusWindow(WINDOW);

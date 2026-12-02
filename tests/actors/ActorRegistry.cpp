@@ -153,6 +153,31 @@ TEST_F(CActorRegistryTest, AgentSocketPoolIsAllOrNothing) {
     EXPECT_TRUE(std::filesystem::exists(std::filesystem::path{runtimeDir.path()} / "wayland-agent-002"));
 }
 
+TEST_F(CActorRegistryTest, EachAgentDesktopIsBorrowedOnItsOwn) {
+    CTemporaryRuntimeDir runtimeDir;
+    ASSERT_FALSE(runtimeDir.path().empty());
+    ASSERT_TRUE(m_registry->createAgentSockets(2, runtimeDir.path()));
+
+    EXPECT_FALSE(m_registry->desktopBorrowed(1));
+    EXPECT_TRUE(m_registry->setDesktopBorrowed(1, true));
+    EXPECT_TRUE(m_registry->desktopBorrowed(1));
+    EXPECT_FALSE(m_registry->desktopBorrowed(2));
+
+    EXPECT_TRUE(m_registry->setDesktopBorrowed(1, false));
+    EXPECT_FALSE(m_registry->desktopBorrowed(1));
+}
+
+TEST_F(CActorRegistryTest, OnlyAgentDesktopsCanBeBorrowed) {
+    CTemporaryRuntimeDir runtimeDir;
+    ASSERT_FALSE(runtimeDir.path().empty());
+    ASSERT_TRUE(m_registry->createAgentSockets(1, runtimeDir.path()));
+
+    EXPECT_FALSE(m_registry->setDesktopBorrowed(HUMAN_ACTOR_ID, true));
+    EXPECT_FALSE(m_registry->desktopBorrowed(HUMAN_ACTOR_ID));
+    EXPECT_FALSE(m_registry->setDesktopBorrowed(2, true));
+    EXPECT_FALSE(m_registry->desktopBorrowed(2));
+}
+
 TEST_F(CActorRegistryTest, BorrowChangesTheControllerButNotTheOwner) {
     CTemporaryRuntimeDir runtimeDir;
     ASSERT_FALSE(runtimeDir.path().empty());

@@ -141,12 +141,8 @@ CAgentManager::CAgentManager() {
     m_listeners.monitorAdded   = Event::bus()->m_events.monitor.added.listen([this](const PHLMONITOR& monitor) { onMonitorAdded(monitor); });
     m_listeners.monitorRemoved = Event::bus()->m_events.monitor.removed.listen([this](const PHLMONITOR& monitor) { onMonitorRemoved(monitor); });
 
-    // A new window of a borrowed client carries the borrow tags before its rules are read
-    // at map, so rules can match tag:borrowed.
-    m_listeners.windowCreated = Event::bus()->m_events.window.create.listen([](const PHLWINDOW& window) {
-        if (Actors::isBorrowed(window))
-            setBorrowTags(window, window->owner(), true);
-    });
+    m_listeners.windowCreated = Event::bus()->m_events.window.create.listen([this](const PHLWINDOW& window) { onWindowCreated(window); });
+    m_listeners.windowOpened  = Event::bus()->m_events.window.openLate.listen([this](const PHLWINDOW& window) { onWindowOpened(window); });
 }
 
 CAgentManager::~CAgentManager() {
@@ -264,108 +260,182 @@ PHLWORKSPACE CAgentManager::borrowWorkspace(ActorID agent, bool create) {
     return State::workspaceState()->createNamed(NAME, MONITOR, NAME, false);
 }
 
-std::expected<void, std::string> CAgentManager::borrow(PHLWINDOW window) {
-    if (!window || !window->mapped())
-        return std::unexpected("no such window");
+PHLWORKSPACE CAgentManager::borrowTargetOf(const PHLWINDOW& window) {
+    if (!Actors::isBorrowed(window) || !g_pActorRegistry->desktopBorrowed(window->owner()))
+        return nullptr;
 
-    if (window->backend().isX11())
-        return std::unexpected("X11 windows cannot be borrowed");
+    // A dialog opens next to its app.
+    if (const auto PARENT = window->backend().parent(); PARENT && PARENT->m_workspace && humanControls(PARENT))
+        return PARENT->m_workspace;
 
-    const auto CLIENT = clientOf(window);
-    if (!CLIENT)
-        return std::unexpected("the window has no Wayland client");
+    return borrowWorkspace(window->owner(), true);
+}
 
-    const auto OWNER = ownerOf(CLIENT);
-    if (!OWNER || !isAgent(*OWNER))
-        return std::unexpected("the window does not belong to an agent");
+std::expected<void, std::string> CAgentManager::borrowDesktop(ActorID agent) {
+    if (!isAgent(agent))
+        return std::unexpected(std::format("{} is not an agent", nameOf(agent)));
 
-    if (isBorrowed(CLIENT))
-        return std::unexpected("the window is already borrowed");
+    if (g_pActorRegistry->desktopBorrowed(agent))
+        return std::unexpected(std::format("{} is already borrowed", nameOf(agent)));
 
-    const auto WORKSPACE = borrowWorkspace(*OWNER, true);
+    const auto WORKSPACE = borrowWorkspace(agent, true);
     if (!WORKSPACE)
-        return std::unexpected("there is no human workspace to show the window on");
+        return std::unexpected("there is no human workspace to show the desktop on");
 
-    // The agent seat lets go first, so no agent focus or grab points at a human client.
-    if (const auto SEAT = seat(*OWNER); SEAT)
-        SEAT->releaseClient(CLIENT);
+    const auto SEAT    = seat(agent);
+    const auto FOCUSED = SEAT ? SEAT->focusedWindow() : nullptr;
 
-    if (!g_pActorRegistry->setController(CLIENT, HUMAN_ACTOR_ID))
-        return std::unexpected("cannot change the controller of the window's client");
+    // From here on, a client of the agent that opens a window joins the borrow (onWindowCreated).
+    g_pActorRegistry->setDesktopBorrowed(agent, true);
 
-    invalidateClipboardOffers(CLIENT);
-    refreshSeat(CLIENT);
+    // Every client of the agent that has a window, mapped or not yet: one that maps later then
+    // opens on the borrow workspace too.
+    std::vector<wl_client*> clients;
+    for (const auto& w : Desktop::windowState()->windows()) {
+        if (w->owner() != agent)
+            continue;
 
-    m_borrows.emplace_back(SBorrow{.client = CLIENT, .owner = *OWNER});
-    for (const auto& m : State::monitorState()->monitors()) {
-        addProxyOutput(m_borrows.back(), m);
+        const auto CLIENT = clientOf(w);
+        if (!CLIENT || isBorrowed(CLIENT) || std::ranges::contains(clients, CLIENT))
+            continue;
+
+        clients.emplace_back(CLIENT);
     }
 
-    const auto WINDOWS = windowsOf(CLIENT);
-    moveClientWindows(CLIENT, WORKSPACE);
+    for (const auto& client : clients) {
+        if (!borrowClient(client, agent))
+            continue;
 
-    for (const auto& w : WINDOWS) {
-        setBorrowTags(w, *OWNER, true);
-        IPC::Socket2::sock()->postEvent({.event = "borrowwindow", .data = std::format("{:x}", rc<uintptr_t>(w.get())), .subject = *OWNER});
+        const auto WINDOWS = windowsOf(client);
+        moveClientWindows(client, WORKSPACE);
+
+        for (const auto& w : WINDOWS) {
+            setBorrowTags(w, agent, true);
+            IPC::Socket2::sock()->postEvent({.event = "borrowwindow", .data = std::format("{:x}", rc<uintptr_t>(w.get())), .subject = agent});
+        }
     }
 
-    // The human goes to the borrow workspace, on whichever monitor it is.
+    postDesktopEvent(agent, "borrowdesktop");
+
+    // The human goes to the borrow workspace, on whichever monitor it is, and gets the window
+    // the agent had focused.
     WORKSPACE->ready();
     Config::Actions::changeWorkspace(WORKSPACE);
-    Desktop::focusState()->fullWindowFocus(window, Desktop::FOCUS_REASON_OTHER);
 
-    LOG(Log::DEBUG, "The human borrowed client {:x} of agent {}", rc<uintptr_t>(CLIENT), *OWNER);
+    auto focus = FOCUSED && FOCUSED->m_workspace == WORKSPACE ? FOCUSED : nullptr;
+    if (!focus) {
+        for (const auto& w : Desktop::windowState()->windows()) {
+            if (w->mapped() && w->m_workspace == WORKSPACE) {
+                focus = w;
+                break;
+            }
+        }
+    }
+
+    if (focus)
+        Desktop::focusState()->fullWindowFocus(focus, Desktop::FOCUS_REASON_OTHER);
+
+    LOG(Log::DEBUG, "The human borrowed the desktop of agent {}, {} clients", agent, clients.size());
     return {};
 }
 
-std::expected<void, std::string> CAgentManager::returnWindow(PHLWINDOW window) {
-    const auto CLIENT = clientOf(window);
-    const auto BORROW = CLIENT ? borrowOf(CLIENT) : nullptr;
-    if (!BORROW)
-        return std::unexpected("the window is not borrowed");
+std::expected<void, std::string> CAgentManager::returnDesktop(ActorID agent) {
+    if (!isAgent(agent))
+        return std::unexpected(std::format("{} is not an agent", nameOf(agent)));
 
-    const auto OWNER            = BORROW->owner;
-    const auto WORKSPACE        = workspaceFor(OWNER);
-    const auto BORROW_WORKSPACE = borrowWorkspace(OWNER, false);
+    if (!g_pActorRegistry->desktopBorrowed(agent))
+        return std::unexpected(std::format("{} is not borrowed", nameOf(agent)));
+
+    const auto WORKSPACE        = workspaceFor(agent);
+    const auto BORROW_WORKSPACE = borrowWorkspace(agent, false);
     if (!WORKSPACE)
         return std::unexpected("the agent's desktop is not available");
 
-    // The human seat lets go first, so no human focus or grab points at an agent client. The
-    // grab ends first, because ending a popup grab can focus the popup's parent again.
-    PROTO::xdgShell->dismissGrabsFor(CLIENT);
+    // First, so no client joins while the others go back.
+    g_pActorRegistry->setDesktopBorrowed(agent, false);
 
-    if (const auto FOCUSED = Desktop::focusState()->window(); FOCUSED && clientOf(FOCUSED) == CLIENT)
-        Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
-
-    if (const auto FOCUS = g_pSeatManager->m_state.keyboardFocus.lock(); FOCUS && FOCUS->client() == CLIENT)
-        g_pSeatManager->setKeyboardFocus(nullptr);
-
-    if (const auto FOCUS = g_pSeatManager->m_state.pointerFocus.lock(); FOCUS && FOCUS->client() == CLIENT)
-        g_pSeatManager->setPointerFocus(nullptr, {});
-
-    if (!g_pActorRegistry->setController(CLIENT, OWNER))
-        return std::unexpected("cannot change the controller of the window's client");
-
-    invalidateClipboardOffers(CLIENT);
-    refreshSeat(CLIENT);
-
-    const auto WINDOWS = windowsOf(CLIENT);
-    moveClientWindows(CLIENT, WORKSPACE);
-
-    // The proxies go last: the windows left the human monitors through them.
-    removeProxyOutputs(*BORROW);
-    std::erase_if(m_borrows, [CLIENT](const auto& other) { return other.client == CLIENT; });
-
-    for (const auto& w : WINDOWS) {
-        setBorrowTags(w, OWNER, false);
-        IPC::Socket2::sock()->postEvent({.event = "returnwindow", .data = std::format("{:x}", rc<uintptr_t>(w.get())), .subject = OWNER});
+    // Every borrowed client of the agent, with mapped windows or not.
+    std::vector<wl_client*> clients;
+    for (const auto& borrow : m_borrows) {
+        if (borrow.owner == agent)
+            clients.emplace_back(borrow.client);
     }
+
+    for (const auto& client : clients) {
+        returnClient(client, agent, WORKSPACE);
+    }
+
+    postDesktopEvent(agent, "returndesktop");
 
     leaveEmptyWorkspace(BORROW_WORKSPACE);
     g_pInputManager->refocus();
 
-    LOG(Log::DEBUG, "The human returned client {:x} to agent {}", rc<uintptr_t>(CLIENT), OWNER);
+    LOG(Log::DEBUG, "The human returned the desktop of agent {}, {} clients", agent, clients.size());
     return {};
+}
+
+bool CAgentManager::borrowClient(wl_client* client, ActorID owner) {
+    // The agent seat lets go first, so no agent focus or grab points at a human client.
+    if (const auto SEAT = seat(owner); SEAT)
+        SEAT->releaseClient(client);
+
+    if (!g_pActorRegistry->setController(client, HUMAN_ACTOR_ID)) {
+        LOG(Log::ERR, "Cannot make the human the controller of client {:x} of agent {}", rc<uintptr_t>(client), owner);
+        return false;
+    }
+
+    invalidateClipboardOffers(client);
+    refreshSeat(client);
+
+    m_borrows.emplace_back(SBorrow{.client = client, .owner = owner});
+    for (const auto& m : State::monitorState()->monitors()) {
+        addProxyOutput(m_borrows.back(), m);
+    }
+
+    LOG(Log::DEBUG, "The human borrowed client {:x} of agent {}", rc<uintptr_t>(client), owner);
+    return true;
+}
+
+bool CAgentManager::returnClient(wl_client* client, ActorID owner, const PHLWORKSPACE& workspace) {
+    const auto BORROW = borrowOf(client);
+    if (!BORROW)
+        return false;
+
+    // The human seat lets go first, so no human focus or grab points at an agent client. The
+    // grab ends first, because ending a popup grab can focus the popup's parent again.
+    PROTO::xdgShell->dismissGrabsFor(client);
+
+    if (const auto FOCUSED = Desktop::focusState()->window(); FOCUSED && clientOf(FOCUSED) == client)
+        Desktop::focusState()->rawWindowFocus(nullptr, Desktop::FOCUS_REASON_OTHER);
+
+    if (const auto FOCUS = g_pSeatManager->m_state.keyboardFocus.lock(); FOCUS && FOCUS->client() == client)
+        g_pSeatManager->setKeyboardFocus(nullptr);
+
+    if (const auto FOCUS = g_pSeatManager->m_state.pointerFocus.lock(); FOCUS && FOCUS->client() == client)
+        g_pSeatManager->setPointerFocus(nullptr, {});
+
+    if (!g_pActorRegistry->setController(client, owner)) {
+        LOG(Log::ERR, "Cannot give client {:x} back to agent {}", rc<uintptr_t>(client), owner);
+        return false;
+    }
+
+    invalidateClipboardOffers(client);
+    refreshSeat(client);
+
+    const auto WINDOWS = windowsOf(client);
+    moveClientWindows(client, workspace);
+
+    // The proxies go last: the windows left the human monitors through them.
+    removeProxyOutputs(*BORROW);
+    std::erase_if(m_borrows, [client](const auto& other) { return other.client == client; });
+
+    for (const auto& w : WINDOWS) {
+        setBorrowTags(w, owner, false);
+        IPC::Socket2::sock()->postEvent({.event = "returnwindow", .data = std::format("{:x}", rc<uintptr_t>(w.get())), .subject = owner});
+    }
+
+    LOG(Log::DEBUG, "The human returned client {:x} to agent {}", rc<uintptr_t>(client), owner);
+    return true;
 }
 
 void CAgentManager::addProxyOutput(SBorrow& borrow, const PHLMONITOR& monitor) {
@@ -457,6 +527,41 @@ void CAgentManager::onClientDestroyed(wl_client* client) {
         removeProxyOutputs(*BORROW);
 
     std::erase_if(m_borrows, [client](const auto& borrow) { return borrow.client == client; });
+}
+
+void CAgentManager::onWindowCreated(const PHLWINDOW& window) {
+    // A client of a borrowed desktop joins the borrow with its first window, before the window
+    // maps: it never shows on the agent's monitor, and sizes itself for the human's.
+    const auto OWNER = window->owner();
+    if (isAgent(OWNER) && g_pActorRegistry->desktopBorrowed(OWNER)) {
+        const auto CLIENT = clientOf(window);
+        if (CLIENT && !isBorrowed(CLIENT) && borrowClient(CLIENT, OWNER))
+            IPC::Socket2::sock()->postEvent({.event = "borrowwindow", .data = std::format("{:x}", rc<uintptr_t>(window.get())), .subject = OWNER});
+    }
+
+    // A new window of a borrowed client carries the borrow tags before its rules are read
+    // at map, so rules can match tag:borrowed.
+    if (Actors::isBorrowed(window))
+        setBorrowTags(window, OWNER, true);
+}
+
+void CAgentManager::onWindowOpened(const PHLWINDOW& window) {
+    // A borrowed window that opened out of the human's sight asks for attention, so the bar shows
+    // its workspace.
+    if (!Actors::isBorrowed(window) || !window->m_workspace)
+        return;
+
+    const auto MONITOR = window->m_workspace->m_monitor.lock();
+    if (MONITOR && MONITOR->m_activeWorkspace == window->m_workspace)
+        return;
+
+    window->markUrgent();
+}
+
+void CAgentManager::postDesktopEvent(ActorID agent, const std::string& event) {
+    const auto NAME = nameOf(agent);
+    IPC::Socket2::sock()->postEvent({.event = event, .data = NAME});
+    postEvent(agent, {.event = event, .data = NAME});
 }
 
 void CAgentManager::postEvent(ActorID actor, const IPC::Socket2::SEvent& event) {

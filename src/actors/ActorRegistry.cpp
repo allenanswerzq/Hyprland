@@ -349,6 +349,22 @@ std::vector<wl_client*> CActorRegistry::clientsOwnedBy(ActorID owner) const {
     return clients;
 }
 
+bool CActorRegistry::setDesktopBorrowed(ActorID agent, bool borrowed) {
+    if (!isAgent(agent))
+        return false;
+
+    if (borrowed)
+        m_borrowedDesktops.insert(agent);
+    else
+        m_borrowedDesktops.erase(agent);
+
+    return true;
+}
+
+bool CActorRegistry::desktopBorrowed(ActorID agent) const {
+    return m_borrowedDesktops.contains(agent);
+}
+
 const SActor* CActorRegistry::actor(ActorID id) const {
     if (id >= m_actors.size() || m_actors[id].id != id)
         return nullptr;

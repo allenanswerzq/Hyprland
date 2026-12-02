@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <wayland-server-core.h>
@@ -59,9 +60,14 @@ namespace Actors {
         std::optional<ActorID> ownerOf(const wl_client* client) const;
         // The controller is the actor whose devices drive the client. It equals the owner
         // unless the human borrowed the client.
-        std::optional<ActorID>     controllerOf(const wl_client* client) const;
-        bool                       setController(wl_client* client, ActorID controller);
-        std::vector<wl_client*>    clientsOwnedBy(ActorID owner) const;
+        std::optional<ActorID>  controllerOf(const wl_client* client) const;
+        bool                    setController(wl_client* client, ActorID controller);
+        std::vector<wl_client*> clientsOwnedBy(ActorID owner) const;
+
+        // While the human has borrowed an agent's desktop, every client of the agent that opens
+        // a window is the human's. Only agents have desktops to borrow.
+        bool                       setDesktopBorrowed(ActorID agent, bool borrowed);
+        bool                       desktopBorrowed(ActorID agent) const;
 
         const SActor*              actor(ActorID id) const;
         const SActor*              actorByName(std::string_view name) const;
@@ -102,6 +108,7 @@ namespace Actors {
         std::unordered_map<const wl_client*, ActorID>             m_clientOwners;
         std::unordered_map<const wl_client*, ActorID>             m_clientControllers;
         std::unordered_map<const wl_client*, UP<SClientListener>> m_clientListeners;
+        std::unordered_set<ActorID>                               m_borrowedDesktops;
         std::vector<UP<CAgentSocket>>                             m_agentSockets;
     };
 }

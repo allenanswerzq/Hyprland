@@ -62,7 +62,7 @@ namespace Actors {
     // After wl_display_destroy_clients.
     void destroy();
 
-    // hyprctl actors, and hyprctl actor borrow|return <window>.
+    // hyprctl actors, and hyprctl actor borrow|return <agent>.
     void registerCommands(IPC::Socket1::CSocket1& socket);
 
     // ------------------------------------------------------------------ identity
@@ -91,6 +91,10 @@ namespace Actors {
 
     // A window the human borrowed from an agent: an agent owns it, and the human controls it.
     bool isBorrowed(const PHLWINDOW& window);
+    // Where a new window of a borrowed agent desktop opens: next to its parent, or on the
+    // desktop's borrow workspace (A1 for agent-001), made if missing. nullptr for any other
+    // window.
+    PHLWORKSPACE borrowWorkspaceOf(const PHLWINDOW& window);
     // The tags a borrowed window carries, for example "borrowed" and "agent-001".
     std::vector<std::string> borrowTags(ActorID owner);
 

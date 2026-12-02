@@ -16,8 +16,24 @@ Every client has two actors:
 - The **owner** is the actor whose socket the client connected to. It never changes.
   It decides which outputs and protocols the client can see.
 - The **controller** is the actor whose devices drive the client. It equals the owner,
-  except while the human borrows an agent's client (`hyprctl actor borrow`). A borrowed
-  client gets human input and its windows live on a human workspace (`A1` for agent 1).
+  except while the human borrows an agent's desktop (`hyprctl actor borrow agent-001`).
+  Then every client of the agent that opens a window is borrowed: it gets human input and
+  its windows live on a human workspace (`A1` for agent 1).
+
+## Borrowing
+
+The human borrows an agent's whole desktop, never a single window. `CActorRegistry` keeps
+which desktops are borrowed. While one is, `CAgentManager` borrows every client of the agent
+that has a window, and every client that creates its first window later
+(`window.create`), before the window maps. `CWindow::mapWindow` then opens the window on the
+borrow workspace (`Actors::borrowWorkspaceOf`), or next to its parent, silently, overriding
+workspace rules. A window that opens out of the human's sight is marked urgent.
+
+Clients that never open a window, such as a virtual keyboard, a screenshot tool or a screen
+recorder, stay with the agent, so agent input tools and capture keep working. `hyprctl actor
+return agent-001` gives every borrowed client back and moves its windows to the agent's
+monitor. The human socket2 and the agent's socket2 get `borrowdesktop` and `returndesktop`
+with the agent's name, and the agent's `monitors` and `clients` report `borrowed`.
 
 ## Layers
 
@@ -30,9 +46,9 @@ unit tests, or before `init`): there is then only the human.
 | `Actors.hpp` | The facade: lifecycle, identity, desktops, events, focus, input and protocol rules. |
 | `Actors.cpp` | Lifecycle, identity, desktops and event routing. |
 | `ActorPolicy.cpp` | The rules that keep actors apart: focus, input, selections, globals, capture, activation. |
-| `ActorCommands.cpp` | `hyprctl actors`, `hyprctl actor borrow` and `hyprctl actor return` on the human IPC socket. |
+| `ActorCommands.cpp` | `hyprctl actors`, `hyprctl actor borrow <agent>` and `hyprctl actor return <agent>` on the human IPC socket. |
 | `ActorRegistry` | Knows the actors, their Wayland sockets, and the owner and controller of each client. |
-| `AgentManager` | Creates agent monitors, seats and IPC at startup, and runs borrowing. |
+| `AgentManager` | Creates agent monitors, seats and IPC at startup, and runs desktop borrowing. |
 | `AgentSeat` | One agent's keyboard focus, pointer, clipboard and popup grabs. |
 | `AgentIPC` | One agent's `.socket.sock` and `.socket2.sock`, built from the human socket classes. |
 

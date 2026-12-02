@@ -30,15 +30,17 @@ namespace Actors {
          - one headless monitor per agent (AGENT-NNN), created at startup,
          - one agent seat per agent, driven by the agent's virtual devices,
          - one IPC directory per agent, so stock hyprctl can talk to the agent's desktop,
-         - borrowing: the human can take over one agent client, and give it back later.
+         - borrowing: the human can take over an agent's whole desktop, and give it back later.
 
-        While a client is borrowed, the human controls it. Its windows live on a human
-        workspace and get human input, exactly like human windows. Borrowing puts the client's
-        windows together on the agent's borrow workspace (A1 for agent-001); after that they move
-        like any human window, and new ones open where the human is. The client still belongs to
-        the agent (its owner does not change), so it still cannot see human outputs. It gets
-        private proxy wl_output globals for the human monitors instead, whose audience is that
-        one client.
+        While an agent's desktop is borrowed, the human controls every client of the agent that
+        opens a window: the ones that had windows when the borrow began, and every one that opens
+        its first window later. Their windows live on a human workspace and get human input,
+        exactly like human windows. They open on the agent's borrow workspace (A1 for agent-001);
+        after that they move like any human window. Clients that never open a window, such as a
+        virtual keyboard or a screen capture, stay with the agent. A borrowed client still
+        belongs to the agent (its owner does not change), so it still cannot see human outputs.
+        It gets private proxy wl_output globals for the human monitors instead, whose audience is
+        that one client.
     */
     class CAgentManager {
       public:
@@ -56,13 +58,16 @@ namespace Actors {
         PHLMONITOR                       monitorFor(ActorID actor) const;
         PHLWORKSPACE                     workspaceFor(ActorID actor) const;
 
-        std::expected<void, std::string> borrow(PHLWINDOW window);
-        std::expected<void, std::string> returnWindow(PHLWINDOW window);
+        std::expected<void, std::string> borrowDesktop(ActorID agent);
+        std::expected<void, std::string> returnDesktop(ActorID agent);
         bool                             isBorrowed(const wl_client* client) const;
 
         // The human workspace that holds the windows borrowed from an agent, for example A1.
         // With create, a missing one is made on the human's focused monitor.
-        PHLWORKSPACE                       borrowWorkspace(ActorID agent, bool create);
+        PHLWORKSPACE borrowWorkspace(ActorID agent, bool create);
+        // Where a new window of a borrowed desktop opens: with its parent if it has one the human
+        // controls, else on the borrow workspace. nullptr for any other window.
+        PHLWORKSPACE                       borrowTargetOf(const PHLWINDOW& window);
 
         std::vector<SP<CWLOutputResource>> proxyOutputResources(const PHLMONITOR& monitor, wl_client* client) const;
 
@@ -84,12 +89,17 @@ namespace Actors {
         SBorrow*                                    borrowOf(const wl_client* client);
         std::vector<PHLWINDOW>                      windowsOf(const wl_client* client) const;
         void                                        moveClientWindows(const wl_client* client, const PHLWORKSPACE& workspace);
+        bool                                        borrowClient(wl_client* client, ActorID owner);
+        bool                                        returnClient(wl_client* client, ActorID owner, const PHLWORKSPACE& workspace);
         void                                        addProxyOutput(SBorrow& borrow, const PHLMONITOR& monitor);
         void                                        removeProxyOutputs(SBorrow& borrow, const PHLMONITOR& onlyMonitor = nullptr);
 
         void                                        onMonitorAdded(const PHLMONITOR& monitor);
         void                                        onMonitorRemoved(const PHLMONITOR& monitor);
         void                                        onClientDestroyed(wl_client* client);
+        void                                        onWindowCreated(const PHLWINDOW& window);
+        void                                        onWindowOpened(const PHLWINDOW& window);
+        void                                        postDesktopEvent(ActorID agent, const std::string& event);
 
         std::unordered_map<ActorID, UP<CAgentSeat>> m_seats;
         std::unordered_map<ActorID, UP<CAgentIPC>>  m_ipc;
@@ -101,6 +111,7 @@ namespace Actors {
             CHyprSignalListener monitorRemoved;
             CHyprSignalListener clientDestroyed;
             CHyprSignalListener windowCreated;
+            CHyprSignalListener windowOpened;
         } m_listeners;
     };
 }

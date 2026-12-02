@@ -68,11 +68,13 @@ CONTROL COMMANDS
     Enter kill mode, where you can kill an app by clicking on it.
     You can exit by pressing ESCAPE.
 
-**actor** borrow|return *window*
+**actor** borrow|return *agent*
 
-    Borrows an agent window for the human, or returns it to its agent.
-    A borrowed window behaves like a human window until it is returned.
-    *window* is a window selector, for example address:0x1234.
+    Borrows an agent's whole desktop for the human, or returns it to the
+    agent. *agent* is an agent's name, for example agent-001. While the
+    desktop is borrowed, every window of the agent, including the ones it
+    opens later, behaves like a human window and opens on the workspace
+    A1 (for agent-001). Clients that open no window stay with the agent.
 
 **embed** *window* *host* *x* *y* *width* *height* *sourceX* *sourceY*
 
@@ -105,7 +107,8 @@ INFO COMMANDS
 
 **actors**
 
-    Lists the human, agents, Wayland sockets, and connected client counts.
+    Lists the human, agents, Wayland sockets, connected client counts, and
+    whether each agent's desktop is borrowed.
 
 **devices**
 
