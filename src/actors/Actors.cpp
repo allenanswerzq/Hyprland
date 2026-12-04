@@ -142,8 +142,16 @@ bool Actors::humanControls(const PHLWINDOW& window) {
     return controllerOf(window) == HUMAN_ACTOR_ID;
 }
 
+bool Actors::desktopBorrowed(ActorID actor) {
+    return g_pActorRegistry && g_pActorRegistry->desktopBorrowed(actor);
+}
+
 bool Actors::isBorrowed(const PHLWINDOW& window) {
     return window && isAgent(window->owner()) && humanControls(window);
+}
+
+PHLWORKSPACE Actors::borrowWorkspace(ActorID agent) {
+    return g_pAgentManager ? g_pAgentManager->borrowWorkspace(agent, false) : nullptr;
 }
 
 PHLWORKSPACE Actors::borrowWorkspaceOf(const PHLWINDOW& window, bool create) {

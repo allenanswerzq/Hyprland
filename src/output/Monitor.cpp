@@ -1436,6 +1436,9 @@ void CMonitor::changeWorkspace(const PHLWORKSPACE& pWorkspace, bool internal, bo
 
     Desktop::globalWindowController()->updateSuspendedStates();
 
+    if (POLDWORKSPACE && !POLDWORKSPACE->visible() && Screenshare::mgr())
+        Screenshare::mgr()->onBorrowedWorkspaceChanged(POLDWORKSPACE);
+
     if (m_activeSpecialWorkspace)
         Animation::Workspace::setFullscreenFadeAnimation(m_activeSpecialWorkspace,
                                                          Fullscreen::controller()->hasFullscreen(m_activeSpecialWorkspace) ? Animation::Workspace::ANIMATION_TYPE_IN :

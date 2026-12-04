@@ -5,6 +5,7 @@
 #include "../../render/Renderer.hpp"
 #include "../../ipc/s2/S2.hpp"
 #include "../../actors/Actors.hpp"
+#include "../../desktop/state/GlobalWindowController.hpp"
 #include "../eventLoop/EventLoopManager.hpp"
 #include "../../event/EventBus.hpp"
 
@@ -189,6 +190,14 @@ void CScreenshareSession::calculateConstraints() {
     LOG(Log::TRACE, "constraints changed for {}", m_name);
 }
 
+bool CScreenshareSession::isBorrowedAgentDesktop() const {
+    if (m_stopped || (m_type != SHARE_MONITOR && m_type != SHARE_REGION))
+        return false;
+
+    const auto PMONITOR = monitor();
+    return Actors::isAgentMonitor(PMONITOR) && Actors::desktopBorrowed(PMONITOR->m_actor);
+}
+
 void CScreenshareSession::screenshareEvents(bool startSharing) {
     m_stale = !startSharing;
 
@@ -205,6 +214,8 @@ void CScreenshareSession::screenshareEvents(bool startSharing) {
 
         if (HUMAN)
             Event::bus()->m_events.screenshare.state.emit(true, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     } else if (!startSharing && m_sharing) {
         m_sharing = false;
         IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("0,{}", m_type), .subject = ACTOR});
@@ -213,6 +224,8 @@ void CScreenshareSession::screenshareEvents(bool startSharing) {
 
         if (HUMAN)
             Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     }
 }
 

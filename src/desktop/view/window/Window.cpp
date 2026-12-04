@@ -61,6 +61,7 @@
 #include "../../../actors/Actors.hpp"
 #include "../../../embed/WindowEmbeds.hpp"
 #include "../../../managers/input/InputManager.hpp"
+#include "../../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../../pointer/PointerController.hpp"
 #include "../../../managers/fullscreen/FullscreenController.hpp"
 #include "../../../layout/algorithm/Algorithm.hpp"
@@ -1656,6 +1657,10 @@ void CWindow::mapWindow() {
     m_stateTracker->start();
     Event::bus()->m_events.window.openLate.emit(m_self.lock());
     PWORKSPACE->ready();
+
+    Desktop::globalWindowController()->updateSuspendedState(m_self.lock());
+    if (m_workspace && !m_workspace->visible() && Screenshare::mgr())
+        Screenshare::mgr()->onBorrowedWorkspaceChanged(m_workspace);
 }
 
 void CWindow::captureCloseSnapshots() {
@@ -1768,6 +1773,9 @@ void CWindow::unmapWindow() {
 
     // do this after onWindowRemoved because otherwise it'll think the window is invalid
     m_isMapped = false;
+
+    if (m_workspace && !m_workspace->visible() && Screenshare::mgr())
+        Screenshare::mgr()->onBorrowedWorkspaceChanged(m_workspace);
 
     // refocus on a new window if needed
     if (wasLastWindow && AGENT) {
@@ -1886,11 +1894,12 @@ void CWindow::commitWindow(bool initialCommit) {
 
     // A window shown inside another one (src/embed) is seen through its host, though its own
     // workspace is hidden. Its commit redraws the host's box, which also covers its subsurfaces, wherever they moved.
-    if (!m_workspace->visible() && Embed::damageThroughHost(m_self.lock()))
+    if (!m_workspace->visible()) {
+        if (Screenshare::mgr())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(m_workspace);
+        Embed::damageThroughHost(m_self.lock());
         return;
-
-    if (!m_workspace->visible())
-        return;
+    }
 
     const auto PMONITOR = m_monitor.lock();
 

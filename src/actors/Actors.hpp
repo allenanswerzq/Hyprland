@@ -89,8 +89,12 @@ namespace Actors {
     bool    humanControls(const SP<CWLSurfaceResource>& surface);
     bool    humanControls(const PHLWINDOW& window);
 
+    // Whether an agent's desktop is currently borrowed by the human.
+    bool desktopBorrowed(ActorID actor);
     // A window the human borrowed from an agent: an agent owns it, and the human controls it.
     bool isBorrowed(const PHLWINDOW& window);
+    // The human workspace holding the windows borrowed from agent, if it exists, or nullptr.
+    PHLWORKSPACE borrowWorkspace(ActorID agent);
     // Where a new window of a borrowed agent desktop opens: next to its parent, or on the
     // desktop's borrow workspace (A1 for agent-001), made if missing when create is true.
     // nullptr for any other window.

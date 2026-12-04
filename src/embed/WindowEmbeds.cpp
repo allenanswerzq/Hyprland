@@ -10,7 +10,9 @@
 #include "../event/EventBus.hpp"
 #include "../helpers/MiscFunctions.hpp"
 #include "../ipc/s1/S1.hpp"
+#include "../managers/screenshare/ScreenshareManager.hpp"
 #include "../render/Renderer.hpp"
+#include "../workspace/HLWorkspace.hpp"
 
 #include <hyprutils/string/VarList.hpp>
 
@@ -134,13 +136,18 @@ void CWindowEmbeds::damageBox(const SEmbed& embed) const {
         return;
 
     g_pHyprRenderer->damageBox(embed.box.copy().translate(HOST->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT)));
+    if (HOST->m_workspace && !HOST->m_workspace->visible() && Screenshare::mgr())
+        Screenshare::mgr()->onBorrowedWorkspaceChanged(HOST->m_workspace);
 }
 
 void CWindowEmbeds::onWindowClosed(const PHLWINDOW& window) {
     std::vector<PHLWINDOW> released;
-    std::erase_if(m_embeds, [&window, &released](const auto& embed) {
+    std::erase_if(m_embeds, [&window, &released, this](const auto& embed) {
         if (embed.window && embed.window.lock() != window && embed.host.lock() != window)
             return false;
+
+        if (embed.host && embed.host.lock() != window)
+            damageBox(embed);
 
         if (const auto EMBEDDED = embed.window.lock(); EMBEDDED && EMBEDDED != window)
             released.emplace_back(EMBEDDED);

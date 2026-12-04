@@ -23,6 +23,7 @@
 #include "../layout/target/Target.hpp"
 #include "../managers/SeatManager.hpp"
 #include "../managers/input/InputManager.hpp"
+#include "../managers/screenshare/ScreenshareManager.hpp"
 #include "../output/Monitor.hpp"
 #include "../protocols/PrimarySelection.hpp"
 #include "../protocols/XDGShell.hpp"
@@ -364,6 +365,9 @@ std::expected<void, std::string> CAgentManager::borrowDesktop(ActorID agent) {
     if (focus)
         Desktop::focusState()->fullWindowFocus(focus, Desktop::FOCUS_REASON_OTHER);
 
+    if (Screenshare::mgr())
+        Screenshare::mgr()->onAgentDesktopBorrowChanged(agent);
+
     LOG(Log::DEBUG, "The human borrowed the desktop of agent {}, {} clients", agent, clients.size());
     return {};
 }
@@ -413,6 +417,9 @@ std::expected<void, std::string> CAgentManager::returnDesktop(ActorID agent) {
 
     leaveEmptyWorkspace(BORROW_WORKSPACE);
     g_pInputManager->refocus();
+
+    if (Screenshare::mgr())
+        Screenshare::mgr()->onAgentDesktopBorrowChanged(agent);
 
     LOG(Log::DEBUG, "The human returned the desktop of agent {}, {} clients", agent, clients.size());
     return {};

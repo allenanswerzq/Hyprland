@@ -9,6 +9,7 @@
 #include "../../layout/LayoutManager.hpp"
 #include "../../layout/target/Target.hpp"
 #include "../../managers/fullscreen/FullscreenController.hpp"
+#include "../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../actors/Actors.hpp"
 #include "../../embed/WindowEmbeds.hpp"
 #include "../../debug/log/Logger.hpp"
@@ -30,13 +31,17 @@ void CGlobalWindowController::updateAllWindowsDecorations() const {
 }
 
 void CGlobalWindowController::updateSuspendedStates() const {
+    if (!Desktop::windowState())
+        return;
+
     for (auto const& w : Desktop::windowState()->windows()) {
         updateSuspendedState(w);
     }
 }
 
 static bool shownOnItsWorkspace(const PHLWINDOW& window) {
-    return !window->isHidden() && window->m_workspace && window->m_workspace->visible();
+    return !window->isHidden() && window->m_workspace &&
+        (window->m_workspace->visible() || (Screenshare::mgr() && Screenshare::mgr()->isBorrowedWorkspaceCaptured(window->m_workspace)));
 }
 
 void CGlobalWindowController::updateSuspendedState(const PHLWINDOW& window) const {
@@ -65,6 +70,7 @@ void CGlobalWindowController::moveWindowToWorkspace(PHLWINDOW pWindow, PHLWORKSP
         return;
     }
 
+    const auto OLD_WORKSPACE  = pWindow->m_workspace;
     const bool FULLSCREEN     = Fullscreen::controller()->isFullscreen(pWindow);
     const auto FULLSCREENMODE = Fullscreen::controller()->getFullscreenModes(pWindow).internal;
     const auto LAYOUT_AWARE   = FULLSCREEN ? Fullscreen::controller()->layoutManagedFS(pWindow) : false;
@@ -105,4 +111,11 @@ void CGlobalWindowController::moveWindowToWorkspace(PHLWINDOW pWindow, PHLWORKSP
     if (pWindow->m_workspace)
         pWindow->m_workspace->updateWindows();
     updateSuspendedStates();
+
+    if (Screenshare::mgr()) {
+        if (OLD_WORKSPACE && !OLD_WORKSPACE->visible())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(OLD_WORKSPACE);
+        if (!pWorkspace->visible())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(pWorkspace);
+    }
 }

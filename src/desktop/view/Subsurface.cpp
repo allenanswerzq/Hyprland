@@ -7,6 +7,7 @@
 #include "../../protocols/core/Subcompositor.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../managers/input/InputManager.hpp"
+#include "../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../output/Monitor.hpp"
 #include "../../embed/WindowEmbeds.hpp"
 
@@ -217,6 +218,9 @@ void CSubsurface::onCommit() {
     // no damaging if it's not visible
     if (!m_windowParent.expired() && (!m_windowParent->mapped() || !m_windowParent->m_workspace->visible())) {
         m_lastSize = m_wlSurface->resource()->m_current.size;
+
+        if (m_windowParent->mapped() && m_windowParent->m_workspace && !m_windowParent->m_workspace->visible() && Screenshare::mgr())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(m_windowParent->m_workspace);
 
         // A window shown inside another one (src/embed) is seen through its host, though its own
         // workspace is hidden: a commit redraws the host's box.

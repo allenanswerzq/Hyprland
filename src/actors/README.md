@@ -30,7 +30,8 @@ borrow workspace (`Actors::borrowWorkspaceOf`), or next to its parent, silently,
 workspace rules. A window that opens out of the human's sight is marked urgent.
 
 Clients that never open a window, such as a virtual keyboard, a screenshot tool or a screen
-recorder, stay with the agent, so agent input tools and capture keep working. `hyprctl actor
+recorder, stay with the agent, so agent input tools and capture keep working; while borrowed,
+capturing the agent's monitor renders its borrow workspace directly. `hyprctl actor
 return agent-001` gives every borrowed client back and moves its windows to the agent's
 monitor, floating or tiled and with the tags each had when it was borrowed, or when it opened
 during the borrow (the human's workspaces and config may have floated or tagged it, and the
