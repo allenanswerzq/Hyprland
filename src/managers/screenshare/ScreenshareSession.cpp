@@ -4,6 +4,8 @@
 #include "../../Compositor.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../ipc/s2/S2.hpp"
+#include "../../actors/Actors.hpp"
+#include "../../desktop/state/GlobalWindowController.hpp"
 #include "../eventLoop/EventLoopManager.hpp"
 #include "../../event/EventBus.hpp"
 
@@ -188,22 +190,42 @@ void CScreenshareSession::calculateConstraints() {
     LOG(Log::TRACE, "constraints changed for {}", m_name);
 }
 
+bool CScreenshareSession::isBorrowedAgentDesktop() const {
+    if (m_stopped || (m_type != SHARE_MONITOR && m_type != SHARE_REGION))
+        return false;
+
+    const auto PMONITOR = monitor();
+    return Actors::isAgentMonitor(PMONITOR) && Actors::desktopBorrowed(PMONITOR->m_actor);
+}
+
 void CScreenshareSession::screenshareEvents(bool startSharing) {
     m_stale = !startSharing;
+
+    // The events go to the actor whose client captures. The config is the human's, so it hears
+    // only about the human's captures.
+    const auto ACTOR = Actors::ownerOf(m_client).value_or(Actors::HUMAN_ACTOR_ID);
+    const bool HUMAN = !Actors::isAgent(ACTOR);
+
     if (startSharing && !m_sharing) {
         m_sharing = true;
-        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type)});
-        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("1,{},{}", m_type, m_name)});
+        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type), .subject = ACTOR});
+        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("1,{},{}", m_type, m_name), .subject = ACTOR});
         LOG(Log::INFO, "Started screenshare session for ({}): {}", m_type, m_name);
 
-        Event::bus()->m_events.screenshare.state.emit(true, m_type, m_name);
+        if (HUMAN)
+            Event::bus()->m_events.screenshare.state.emit(true, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     } else if (!startSharing && m_sharing) {
         m_sharing = false;
-        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("0,{}", m_type)});
-        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("0,{},{}", m_type, m_name)});
+        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("0,{}", m_type), .subject = ACTOR});
+        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("0,{},{}", m_type, m_name), .subject = ACTOR});
         LOG(Log::INFO, "Stopped screenshare session for ({}): {}", m_type, m_name);
 
-        Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+        if (HUMAN)
+            Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     }
 }
 

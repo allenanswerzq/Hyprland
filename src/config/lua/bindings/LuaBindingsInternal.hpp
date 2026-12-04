@@ -144,6 +144,7 @@ namespace Config::Lua::Bindings::Internal {
     Keybinds::SBindResult                              bindResultFromTable(lua_State* L, int idx);
     void                                               reportError(lua_State* L, const Config::Actions::SActionError& e);
     PHLMONITOR                                         resolveMonitorStr(const std::string& args);
+    PHLWINDOW                                          resolveWindowStr(const char* selector);
     std::string                                        getSourceInfo(lua_State* L, int stackLevel = 1);
 
     std::string                                        requireTableFieldStr(lua_State* L, int idx, const char* field, const char* fnName);
