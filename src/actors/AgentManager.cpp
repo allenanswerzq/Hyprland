@@ -120,6 +120,26 @@ static std::set<std::string> ownTagsOf(const PHLWINDOW& window, ActorID owner) {
     return tags;
 }
 
+// Agent monitors sit off to the side of the human's in global layout coordinates, so windows
+// moving between actors snap straight to their new workspace boxes instead of holding a resize
+// transaction on the old monitor or sliding across monitors.
+static void settleAgentWindows(ActorID agent) {
+    if (!Desktop::windowState())
+        return;
+
+    for (const auto& w : Desktop::windowState()->windows()) {
+        if (w && w->mapped() && w->owner() == agent)
+            w->finishAnimation();
+    }
+
+    for (const auto& w : Desktop::windowState()->windows()) {
+        if (w && w->mapped() && w->owner() == agent) {
+            w->flushPendingGeometry();
+            w->finishAnimation();
+        }
+    }
+}
+
 // An empty borrow workspace on screen gives way to the workspace its monitor showed before,
 // as "workspace previous" does. Hyprland removes the empty workspace once it is off screen.
 static void leaveEmptyWorkspace(const PHLWORKSPACE& workspace) {
@@ -365,6 +385,8 @@ std::expected<void, std::string> CAgentManager::borrowDesktop(ActorID agent) {
     if (focus)
         Desktop::focusState()->fullWindowFocus(focus, Desktop::FOCUS_REASON_OTHER);
 
+    settleAgentWindows(agent);
+
     if (Screenshare::mgr())
         Screenshare::mgr()->onAgentDesktopBorrowChanged(agent);
 
@@ -417,6 +439,8 @@ std::expected<void, std::string> CAgentManager::returnDesktop(ActorID agent) {
 
     leaveEmptyWorkspace(BORROW_WORKSPACE);
     g_pInputManager->refocus();
+
+    settleAgentWindows(agent);
 
     if (Screenshare::mgr())
         Screenshare::mgr()->onAgentDesktopBorrowChanged(agent);

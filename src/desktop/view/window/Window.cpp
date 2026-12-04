@@ -483,11 +483,24 @@ void CWindow::moveToWorkspace(PHLWORKSPACE pWorkspace) {
     static auto PCLOSEONLASTSPECIAL = CConfigValue<Config::INTEGER>("misc:close_special_on_empty");
 
     const auto  OLDWORKSPACE = m_workspace;
+    const bool  SAME_ACTOR   = !OLDWORKSPACE || !pWorkspace || Actors::actorOf(OLDWORKSPACE) == Actors::actorOf(pWorkspace);
     const bool  WASVISIBLE   = OLDWORKSPACE && OLDWORKSPACE->visible();
-    m_presentation->stageWorkspace();
+    if (SAME_ACTOR)
+        m_presentation->stageWorkspace();
+    else
+        cancelPendingGeometry();
 
     m_workspace = pWorkspace;
-    m_presentation->animateWorkspaceMove(OLDWORKSPACE, WASVISIBLE);
+    if (SAME_ACTOR)
+        m_presentation->animateWorkspaceMove(OLDWORKSPACE, WASVISIBLE);
+    else {
+        m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->resetAllCallbacks();
+        m_presentation->alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->resetAllCallbacks();
+        m_presentation->alpha(WINDOW_ALPHA_MOVE_TO_WORKSPACE)->setValueAndWarp(1.F);
+        m_presentation->alpha(WINDOW_ALPHA_MOVE_FROM_WORKSPACE)->setValueAndWarp(1.F);
+        m_presentation->resetMonitorMovedFrom();
+        m_presentation->clearFloatingOffset();
+    }
     updateFullscreenInputState();
     m_presentation->setFullscreenAlpha(isBlockedByFullscreen() ? 0.F : 1.F);
 
