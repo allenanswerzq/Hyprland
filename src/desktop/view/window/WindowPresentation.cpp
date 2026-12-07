@@ -509,6 +509,16 @@ void CWindowPresentation::setNotResponding(bool notResponding) {
 }
 
 const Vector2D& CWindowPresentation::floatingOffset() const {
+    // A workspace slide sets this offset on each update, but a window the slide's last update
+    // misses (one on another workspace then, or held there) keeps what the slide gave it. Once its
+    // workspace sits at rest, no slide offsets the window, so an offset left over from one is dropped.
+    static const Vector2D NO_OFFSET;
+    if (m_floatingOffset.source() == eFloatingOffsetSource::WORKSPACE) {
+        const auto WORKSPACE = workspace();
+        if (!WORKSPACE || WORKSPACE->m_renderOffset->value() == Vector2D{})
+            return NO_OFFSET;
+    }
+
     return m_floatingOffset.value();
 }
 

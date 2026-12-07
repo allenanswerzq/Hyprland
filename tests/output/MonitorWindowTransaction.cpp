@@ -2655,3 +2655,31 @@ TEST_F(CMonitorWindowTransactionTest, ClosingTheLastReplacementRetiresSnapshotsW
     EXPECT_FALSE(timer(m_monitor)->armed());
     EXPECT_FALSE(transaction.hasPendingPresentation());
 }
+
+// A workspace slide offsets a floating window that sticks out past its monitor, so the window
+// slides out whole. A window the slide's last update misses must not keep that offset afterwards.
+TEST_F(CMonitorWindowTransactionTest, WorkspaceSlideOffsetEndsWithTheSlide) {
+    *CConfigValue<Config::INTEGER>("misc:transaction_timeout").ptr() = 0;
+    m_monitor->m_size                                                = {800, 600};
+    m_monitor->m_position                                            = {0, 0};
+    m_monitor->m_enabled                                             = true;
+    const auto workspace                                             = Workspace::CRegularWorkspace::create(Workspace::SWorkspaceNumberedID{9}, m_monitor, "slide");
+    auto       window                                                = makeWindow();
+    window->m_workspace                                              = workspace;
+    window->windowTarget()->setSpaceGhost(workspace->space());
+    window->windowTarget()->setFloatingInitial(true);
+    window->windowTarget()->setPositionGlobal({-20, 40, 840, 500});
+
+    // Halfway through a slide: the window takes half of the 20 it sticks out on each side.
+    workspace->m_renderOffset->setValueAndWarp({800, 0});
+    *workspace->m_renderOffset         = Vector2D{0, 0};
+    workspace->m_renderOffset->value() = {400, 0};
+    window->presentation().onWorkspaceAnimUpdate();
+    ASSERT_TRUE(workspace->m_renderOffset->isBeingAnimated());
+    EXPECT_EQ(window->presentation().floatingOffset(), Vector2D(20, 0));
+
+    // The slide ends without another update reaching the window.
+    workspace->m_renderOffset->warp(false);
+    EXPECT_FALSE(workspace->m_renderOffset->isBeingAnimated());
+    EXPECT_EQ(window->presentation().floatingOffset(), Vector2D{});
+}
