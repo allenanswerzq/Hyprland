@@ -48,7 +48,7 @@ CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) : 
 }
 
 CScreenshareSession::CScreenshareSession(PHLMONITOR monitor, CBox captureRegion, wl_client* client) :
-    m_type(SHARE_REGION), m_monitor(monitor), m_captureBox(captureRegion), m_client(client) {
+    m_type(SHARE_REGION), m_monitor(monitor), m_requestedBox(captureRegion), m_client(client) {
     if UNLIKELY (!m_monitor)
         return;
 
@@ -123,10 +123,6 @@ void CScreenshareSession::init() {
     if (g_pEventLoopManager)
         g_pEventLoopManager->addTimer(m_shareStopTimer);
 
-    // scale capture box since it's in logical coords; round to integer pixel
-    // dims so m_bufferSize matches the int32 size we send to the client
-    m_captureBox.scale(PMONITOR->m_scale).round();
-
     m_listeners.monitorDestroyed = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
     if (m_type != SHARE_WORKSPACE)
         m_listeners.monitorModeChanged = PMONITOR->m_events.modeChanged.listen([this]() {
@@ -177,6 +173,9 @@ void CScreenshareSession::calculateConstraints() {
             m_name       = m_window->metadata().title();
             break;
         case SHARE_REGION:
+            // the requested box is in logical coords; round to integer pixel
+            // dims so m_bufferSize matches the int32 size we send to the client
+            m_captureBox = m_requestedBox.copy().scale(PMONITOR->m_scale).round();
             m_bufferSize = m_captureBox.size();
             m_name       = PMONITOR->m_name;
             break;

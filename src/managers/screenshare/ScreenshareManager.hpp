@@ -80,7 +80,8 @@ namespace Screenshare {
         PHLMONITORREF               m_monitor;
         PHLWINDOWREF                m_window;
         SP<CWorkspaceCaptureSource> m_workspace;
-        CBox                        m_captureBox = {}; // given capture area in logical coordinates (see xdg_output)
+        CBox                        m_requestedBox = {}; // given capture area in logical coordinates (see xdg_output)
+        CBox                        m_captureBox   = {}; // m_requestedBox in buffer pixels
 
         wl_client*                  m_client = nullptr;
         std::string                 m_name   = "";
