@@ -688,6 +688,40 @@ TEST_F(CWorkspaceCaptureSessionTest, WorkspaceSessionsAndUnsubmittedFramesDoNotR
     EXPECT_TRUE(frame->done());
 }
 
+// wlr-screencopy asks for a new frame, and so a session lookup, every frame. Clients
+// give the region in logical coordinates, and the session is found by that region.
+TEST_F(CWorkspaceCaptureSessionTest, ScaledRegionCapturesReuseTheirSessionUntilTheClientDisconnects) {
+    std::array<int, 2> sockets = {
+        -1,
+        -1,
+    };
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sockets.data()), 0);
+    Hyprutils::OS::CFileDescriptor server{sockets[0]};
+    Hyprutils::OS::CFileDescriptor peer{sockets[1]};
+    const auto                     CLIENT = wl_client_create(m_display.get(), server.get());
+    ASSERT_NE(CLIENT, nullptr);
+    server.take();
+
+    const CBox REGION  = {10, 20, 270, 480};
+    const auto SESSION = Screenshare::mgr()->getManagedSession(CLIENT, m_monitor, REGION);
+    ASSERT_TRUE(SESSION);
+    EXPECT_EQ(SESSION->bufferSize(), Vector2D(540, 960));
+    EXPECT_EQ(Screenshare::mgr()->getManagedSession(CLIENT, m_monitor, REGION), SESSION);
+
+    const auto OTHER = Screenshare::mgr()->getManagedSession(CLIENT, m_monitor, CBox{0, 0, 270, 480});
+    ASSERT_TRUE(OTHER);
+    EXPECT_NE(OTHER, SESSION);
+
+    m_monitor->m_scale = 1.F;
+    m_monitor->m_events.modeChanged.emit();
+    EXPECT_EQ(SESSION->bufferSize(), Vector2D(270, 480));
+    EXPECT_EQ(Screenshare::mgr()->getManagedSession(CLIENT, m_monitor, REGION), SESSION);
+
+    wl_client_destroy(CLIENT);
+    EXPECT_TRUE(SESSION.expired());
+    EXPECT_TRUE(OTHER.expired());
+}
+
 // Override the public queries instead of add(), which connects a real output.
 class CSessionTestMonitorState : public State::CMonitorStateTracker {
   public:

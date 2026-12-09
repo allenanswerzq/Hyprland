@@ -4,6 +4,8 @@
 #include "../../Compositor.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../ipc/s2/S2.hpp"
+#include "../../actors/Actors.hpp"
+#include "../../desktop/state/GlobalWindowController.hpp"
 #include "../eventLoop/EventLoopManager.hpp"
 #include "../../event/EventBus.hpp"
 
@@ -46,7 +48,7 @@ CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) : 
 }
 
 CScreenshareSession::CScreenshareSession(PHLMONITOR monitor, CBox captureRegion, wl_client* client) :
-    m_type(SHARE_REGION), m_monitor(monitor), m_captureBox(captureRegion), m_client(client) {
+    m_type(SHARE_REGION), m_monitor(monitor), m_requestedBox(captureRegion), m_client(client) {
     if UNLIKELY (!m_monitor)
         return;
 
@@ -121,10 +123,6 @@ void CScreenshareSession::init() {
     if (g_pEventLoopManager)
         g_pEventLoopManager->addTimer(m_shareStopTimer);
 
-    // scale capture box since it's in logical coords; round to integer pixel
-    // dims so m_bufferSize matches the int32 size we send to the client
-    m_captureBox.scale(PMONITOR->m_scale).round();
-
     m_listeners.monitorDestroyed = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
     if (m_type != SHARE_WORKSPACE)
         m_listeners.monitorModeChanged = PMONITOR->m_events.modeChanged.listen([this]() {
@@ -175,6 +173,9 @@ void CScreenshareSession::calculateConstraints() {
             m_name       = m_window->metadata().title();
             break;
         case SHARE_REGION:
+            // the requested box is in logical coords; round to integer pixel
+            // dims so m_bufferSize matches the int32 size we send to the client
+            m_captureBox = m_requestedBox.copy().scale(PMONITOR->m_scale).round();
             m_bufferSize = m_captureBox.size();
             m_name       = PMONITOR->m_name;
             break;
@@ -188,22 +189,42 @@ void CScreenshareSession::calculateConstraints() {
     LOG(Log::TRACE, "constraints changed for {}", m_name);
 }
 
+bool CScreenshareSession::isBorrowedAgentDesktop() const {
+    if (m_stopped || (m_type != SHARE_MONITOR && m_type != SHARE_REGION))
+        return false;
+
+    const auto PMONITOR = monitor();
+    return Actors::isAgentMonitor(PMONITOR) && Actors::desktopBorrowed(PMONITOR->m_actor);
+}
+
 void CScreenshareSession::screenshareEvents(bool startSharing) {
     m_stale = !startSharing;
+
+    // The events go to the actor whose client captures. The config is the human's, so it hears
+    // only about the human's captures.
+    const auto ACTOR = Actors::ownerOf(m_client).value_or(Actors::HUMAN_ACTOR_ID);
+    const bool HUMAN = !Actors::isAgent(ACTOR);
+
     if (startSharing && !m_sharing) {
         m_sharing = true;
-        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type)});
-        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("1,{},{}", m_type, m_name)});
+        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("1,{}", m_type), .subject = ACTOR});
+        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("1,{},{}", m_type, m_name), .subject = ACTOR});
         LOG(Log::INFO, "Started screenshare session for ({}): {}", m_type, m_name);
 
-        Event::bus()->m_events.screenshare.state.emit(true, m_type, m_name);
+        if (HUMAN)
+            Event::bus()->m_events.screenshare.state.emit(true, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     } else if (!startSharing && m_sharing) {
         m_sharing = false;
-        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("0,{}", m_type)});
-        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("0,{},{}", m_type, m_name)});
+        IPC::Socket2::sock()->postEvent({.event = "screencast", .data = std::format("0,{}", m_type), .subject = ACTOR});
+        IPC::Socket2::sock()->postEvent({.event = "screencastv2", .data = std::format("0,{},{}", m_type, m_name), .subject = ACTOR});
         LOG(Log::INFO, "Stopped screenshare session for ({}): {}", m_type, m_name);
 
-        Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+        if (HUMAN)
+            Event::bus()->m_events.screenshare.state.emit(false, m_type, m_name);
+        if (Actors::isAgentMonitor(m_monitor.lock()) && Desktop::globalWindowController())
+            Desktop::globalWindowController()->updateSuspendedStates();
     }
 }
 

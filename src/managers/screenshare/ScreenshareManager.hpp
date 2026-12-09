@@ -6,6 +6,7 @@ namespace Render {
 }
 
 #include <vector>
+#include "../../actors/ActorTypes.hpp"
 #include "../../helpers/memory/Memory.hpp"
 #include "../../protocols/types/Buffer.hpp"
 #include "../../render/Framebuffer.hpp"
@@ -79,7 +80,8 @@ namespace Screenshare {
         PHLMONITORREF               m_monitor;
         PHLWINDOWREF                m_window;
         SP<CWorkspaceCaptureSource> m_workspace;
-        CBox                        m_captureBox = {}; // given capture area in logical coordinates (see xdg_output)
+        CBox                        m_requestedBox = {}; // given capture area in logical coordinates (see xdg_output)
+        CBox                        m_captureBox   = {}; // m_requestedBox in buffer pixels
 
         wl_client*                  m_client = nullptr;
         std::string                 m_name   = "";
@@ -88,7 +90,9 @@ namespace Screenshare {
         Vector2D                    m_bufferSize = Vector2D(0, 0);
 
         SP<Render::IFramebuffer>    m_tempFB;
+        SP<Render::IFramebuffer>    m_borrowFB;
         SP<Render::CSceneResources> m_sceneResources;
+        bool                        m_borrowedDirty = false;
 
         SP<CEventLoopTimer>         m_shareStopTimer;
         bool                        m_sharing = false;
@@ -103,6 +107,7 @@ namespace Screenshare {
             CHyprSignalListener workspaceChanged;
         } m_listeners;
 
+        bool isBorrowedAgentDesktop() const;
         void screenshareEvents(bool started);
         void calculateConstraints();
         void init();
@@ -191,20 +196,22 @@ namespace Screenshare {
         bool                    m_copyInFlight  = false; // a dmabuf copy is issued and waiting on its fence
         bool                    m_overlayCursor = true;
         bool                    m_isFirst       = false;
+        SP<Render::ITexture>    m_borrowedTexture;
 
         //
-        void copy();
-        bool copyDmabuf();
-        bool copyShm();
-        bool beginCopy(SP<Render::IFramebuffer> framebuffer = nullptr);
+        void                 copy();
+        bool                 copyDmabuf();
+        bool                 copyShm();
+        bool                 beginCopy(SP<Render::IFramebuffer> framebuffer = nullptr);
 
-        void render(Render::CRenderContext& ctx);
-        void renderMonitor(Render::CRenderContext& ctx);
-        void renderMonitorRegion(Render::CRenderContext& ctx);
-        void renderWindow(Render::CRenderContext& ctx);
-        void renderWorkspace(Render::CRenderContext& ctx);
+        SP<Render::ITexture> renderBorrowedDesktop();
+        void                 render(Render::CRenderContext& ctx);
+        void                 renderMonitor(Render::CRenderContext& ctx);
+        void                 renderMonitorRegion(Render::CRenderContext& ctx);
+        void                 renderWindow(Render::CRenderContext& ctx);
+        void                 renderWorkspace(Render::CRenderContext& ctx);
 
-        void storeTempFB();
+        void                 storeTempFB();
 
         friend class CScreenshareManager;
         friend class CScreenshareSession;
@@ -246,6 +253,9 @@ namespace Screenshare {
         bool                    outputNeedsCopyFB(PHLMONITOR monitor);
         SOutputCopyFBState      outputCopyFBState(PHLMONITOR monitor);
         bool                    needsWorkspaceCaptureSnapshot(PHLWINDOW window) const;
+        bool                    isBorrowedWorkspaceCaptured(const PHLWORKSPACE& workspace) const;
+        void                    onBorrowedWorkspaceChanged(const PHLWORKSPACE& workspace);
+        void                    onAgentDesktopBorrowChanged(Actors::ActorID agent);
 
       private:
         std::vector<WP<CScreenshareSession>> m_sessions;
@@ -254,9 +264,11 @@ namespace Screenshare {
 
         struct SManagedSession {
             SManagedSession(UP<CScreenshareSession>&& session);
+            ~SManagedSession();
 
             UP<CScreenshareSession> m_session;
             CHyprSignalListener     stoppedListener;
+            wl_listener             clientDestroyListener = {};
         };
 
         std::vector<UP<SManagedSession>> m_managedSessions;

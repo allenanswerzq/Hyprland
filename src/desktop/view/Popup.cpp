@@ -11,6 +11,7 @@
 #include "../../animation/AnimationManager.hpp"
 #include "LayerSurface.hpp"
 #include "../../managers/input/InputManager.hpp"
+#include "../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../managers/eventLoop/EventLoopManager.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../render/scene/SceneSelection.hpp"
@@ -322,6 +323,9 @@ void CPopup::onCommit(bool ignoreSiblings) {
 
         if (PREV_SIZE != m_lastSize)
             invalidateTreeExtentsCache();
+
+        if (m_windowOwner->mapped() && m_windowOwner->m_workspace && !m_windowOwner->m_workspace->visible() && Screenshare::mgr())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(m_windowOwner->m_workspace);
 
         static auto PLOGDAMAGE = CConfigValue<Config::INTEGER>("debug:log_damage");
         if (*PLOGDAMAGE)
