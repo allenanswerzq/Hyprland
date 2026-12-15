@@ -11,12 +11,14 @@
 #include "../../animation/AnimationManager.hpp"
 #include "LayerSurface.hpp"
 #include "../../managers/input/InputManager.hpp"
+#include "../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../managers/eventLoop/EventLoopManager.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../render/scene/SceneSelection.hpp"
 #include "../../render/OpenGL.hpp"
 #include "../../output/Monitor.hpp"
 #include "../../state/MonitorState.hpp"
+#include "../../actors/Actors.hpp"
 #include <array>
 #include <ranges>
 
@@ -323,6 +325,9 @@ void CPopup::onCommit(bool ignoreSiblings) {
         if (PREV_SIZE != m_lastSize)
             invalidateTreeExtentsCache();
 
+        if (m_windowOwner->mapped() && m_windowOwner->m_workspace && !m_windowOwner->m_workspace->visible() && Screenshare::mgr())
+            Screenshare::mgr()->onBorrowedWorkspaceChanged(m_windowOwner->m_workspace);
+
         static auto PLOGDAMAGE = CConfigValue<Config::INTEGER>("debug:log_damage");
         if (*PLOGDAMAGE)
             LOG(Log::DEBUG, "Refusing to commit damage from a subsurface of {} because it's invisible.", m_windowOwner.lock());
@@ -350,6 +355,9 @@ void CPopup::onCommit(bool ignoreSiblings) {
 
     if (!ignoreSiblings && subsurfaceHead())
         subsurfaceHead()->recheckDamageForSubsurfaces();
+
+    if (const auto WIN = m_windowOwner.lock(); WIN && (!m_wlSurface->resource()->m_current.damage.empty() || !m_wlSurface->resource()->m_current.bufferDamage.empty()))
+        Actors::noteWindowCommit(WIN);
 
     g_pHyprRenderer->damageSurface(m_wlSurface->resource(), COORDS.x, COORDS.y);
 

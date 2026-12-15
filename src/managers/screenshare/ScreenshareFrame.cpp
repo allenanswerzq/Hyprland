@@ -1,5 +1,11 @@
 #include "ScreenshareManager.hpp"
 #include "WorkspaceCaptureSource.hpp"
+#include "../../actors/Actors.hpp"
+#include "../../config/ConfigValue.hpp"
+#include "../../desktop/state/GlobalWindowController.hpp"
+#include "../../desktop/state/WindowState.hpp"
+#include "../../desktop/view/Popup.hpp"
+#include "../../embed/WindowEmbeds.hpp"
 #include "../../pointer/PointerManager.hpp"
 #include "../SeatManager.hpp"
 #include "../SessionLockManager.hpp"
@@ -18,6 +24,10 @@
 #include "../../desktop/state/FocusState.hpp"
 #include "../../render/pass/ClearPassElement.hpp"
 #include "../../render/pass/RectPassElement.hpp"
+#include "../../helpers/Color.hpp"
+#include "../../protocols/core/Compositor.hpp"
+#include "../../protocols/types/SurfaceState.hpp"
+#include "../../protocols/types/SurfaceStateQueue.hpp"
 #include "helpers/cm/ColorManagement.hpp"
 #include "../../managers/fullscreen/FullscreenController.hpp"
 #include <hyprutils/math/Region.hpp>
@@ -128,6 +138,9 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& 
     m_callback = callback;
     m_shared   = true;
 
+    if (m_isFirst && m_session->isBorrowedAgentDesktop() && Desktop::globalWindowController())
+        Desktop::globalWindowController()->updateSuspendedStates();
+
     if (m_session->m_type == SHARE_MONITOR || m_session->m_type == SHARE_REGION) {
         const auto PMONITOR = m_session->monitor();
         if (PMONITOR)
@@ -135,7 +148,7 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& 
     }
 
     // schedule a frame so that when a screenshare starts it isn't black until the output is updated
-    if (m_isFirst || m_session->m_type == SHARE_WINDOW || m_session->m_type == SHARE_WORKSPACE) {
+    if (m_isFirst || m_session->m_borrowedDirty || m_session->m_type == SHARE_WINDOW || m_session->m_type == SHARE_WORKSPACE) {
         const auto PMONITOR = m_session->monitor();
         if (PMONITOR)
             PMONITOR->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
@@ -183,6 +196,18 @@ void CScreenshareFrame::copy() {
         return;
     }
 
+    m_session->m_borrowedDirty = false;
+
+    const Render::CScopeGuard clearBorrowedTexture([this] { m_borrowedTexture.reset(); });
+    if (PERM == PERMISSION_RULE_ALLOW_MODE_ALLOW && (!m_session->m_tempFB || !m_session->m_tempFB->isAllocated()) && m_session->isBorrowedAgentDesktop()) {
+        m_borrowedTexture = renderBorrowedDesktop();
+        if (!m_borrowedTexture) {
+            m_failed = true;
+            m_callback(RESULT_NOT_COPIED);
+            return;
+        }
+    }
+
     if (m_buffer->shm().success)
         m_failed = !copyShm();
     else if (m_buffer->dmabuf().success)
@@ -196,13 +221,127 @@ void CScreenshareFrame::copy() {
         m_callback(RESULT_NOT_COPIED);
 }
 
+static void paceBorrowedSurfaceTree(const SP<CWLSurfaceResource>& root, const Time::steady_tp& now, const PHLMONITOR& monitor) {
+    if (!root)
+        return;
+
+    root->breadthfirst(
+        [&](SP<CWLSurfaceResource> surf, const Vector2D&, void*) {
+            if (!surf)
+                return;
+            surf->m_current.waitingOnPresentation = false;
+            surf->m_stateQueue.unlockFirst(LOCK_REASON_FIFO | LOCK_REASON_TIMER);
+            surf->frame(now);
+            surf->presentFeedback(now, monitor, true);
+        },
+        nullptr);
+}
+
+SP<Render::ITexture> CScreenshareFrame::renderBorrowedDesktop() {
+    if (m_session.expired() || !m_session->isBorrowedAgentDesktop())
+        return nullptr;
+
+    const auto AGENT_MON  = m_session->monitor();
+    const auto BORROW_WS  = AGENT_MON ? Actors::borrowWorkspace(AGENT_MON->m_actor) : nullptr;
+    const auto BORROW_MON = BORROW_WS ? BORROW_WS->m_monitor.lock() : nullptr;
+    const auto RENDER_MON = BORROW_MON ? BORROW_MON : AGENT_MON;
+    if (!RENDER_MON)
+        return nullptr;
+
+    const auto TARGET_SIZE = RENDER_MON->m_transformedSize;
+    if (TARGET_SIZE.x <= 0 || TARGET_SIZE.y <= 0)
+        return nullptr;
+
+    if (!m_session->m_borrowFB)
+        m_session->m_borrowFB = g_pHyprRenderer->createFB("borrowed agent desktop");
+    if (!m_session->m_borrowFB)
+        return nullptr;
+
+    if (m_session->m_borrowFB->m_size != TARGET_SIZE || !m_session->m_borrowFB->isAllocated()) {
+        if (!m_session->m_borrowFB->alloc(sc<int>(TARGET_SIZE.x), sc<int>(TARGET_SIZE.y), DRM_FORMAT_ARGB8888))
+            return nullptr;
+    }
+    m_session->m_borrowFB->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+
+    if (!m_session->m_sceneResources)
+        m_session->m_sceneResources = makeShared<Render::CSceneResources>(g_pHyprRenderer->createFB("borrowed agent desktop blur"),
+                                                                          Render::SSceneBufferDescription{
+                                                                              .format           = DRM_FORMAT_ARGB8888,
+                                                                              .imageDescription = NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION,
+                                                                          });
+
+    Render::SRenderOptions options;
+    options.sceneResources = m_session->m_sceneResources;
+
+    CRegion damage{0, 0, sc<int>(TARGET_SIZE.x), sc<int>(TARGET_SIZE.y)};
+    if (!g_pHyprRenderer->beginRender(RENDER_MON, damage, Render::RENDER_MODE_FULL_FAKE, nullptr, m_session->m_borrowFB, false, options))
+        return nullptr;
+
+    bool                      finishing = false;
+    const Render::CScopeGuard cleanup([&] {
+        if (!finishing)
+            g_pHyprRenderer->abortRender();
+    });
+
+    auto&                     ctx = g_pHyprRenderer->context();
+    ctx.m_data.outFB->setImageDescription(NColorManagement::DEFAULT_SRGB_IMAGE_DESCRIPTION);
+    ctx.m_data.blockScreenShader = true;
+    ctx.m_renderingCapture       = true;
+    ctx.m_blockSurfaceFeedback   = true;
+
+    static auto PBACKGROUNDCOLOR = CConfigValue<Config::INTEGER>("misc:background_color");
+    const auto  BG_COLOR         = PBACKGROUNDCOLOR.good() ? CHyprColor(*PBACKGROUNDCOLOR).stripA() : CHyprColor(0xff111111);
+    g_pHyprRenderer->draw(ctx, CClearPassElement::SClearData{BG_COLOR}, damage);
+
+    const auto NOW    = Time::steadyNow();
+    const bool LOCKED = g_pSessionLockManager && g_pSessionLockManager->isSessionLocked();
+    if (BORROW_WS && BORROW_MON && !LOCKED) {
+        g_pHyprRenderer->startRenderPass(ctx);
+        g_pHyprRenderer->renderWorkspace(ctx, BORROW_WS, NOW, Render::eSceneMode::WORKSPACE_WINDOWS);
+
+        if (m_overlayCursor && BORROW_MON->m_activeWorkspace == BORROW_WS && !BORROW_MON->m_activeSpecialWorkspace && Pointer::mgr())
+            Pointer::mgr()->renderSoftwareCursorsFor(ctx, BORROW_MON, NOW, damage, Pointer::mgr()->untransformedPosition() - BORROW_MON->m_position, true, true);
+    }
+
+    finishing = true;
+    g_pHyprRenderer->endRender();
+
+    if (BORROW_WS && BORROW_MON && !BORROW_WS->visible() && Desktop::windowState()) {
+        for (const auto& w : Desktop::windowState()->windows()) {
+            if (!w || !w->mapped() || w->isHidden() || w->m_workspace != BORROW_WS)
+                continue;
+
+            if (w->wlSurface() && w->wlSurface()->resource())
+                paceBorrowedSurfaceTree(w->wlSurface()->resource(), NOW, RENDER_MON);
+
+            if (w->popupHead()) {
+                w->popupHead()->breadthfirst(
+                    [&](WP<Desktop::View::CPopup> popup, void*) {
+                        if (!popup || !popup->mapped() || !popup->wlSurface() || !popup->wlSurface()->resource())
+                            return;
+                        paceBorrowedSurfaceTree(popup->wlSurface()->resource(), NOW, RENDER_MON);
+                    },
+                    nullptr);
+            }
+
+            for (const auto& embed : Embed::embeddedIn(w)) {
+                const auto EMBEDDED = embed.window.lock();
+                if (EMBEDDED && EMBEDDED->mapped() && EMBEDDED->wlSurface() && EMBEDDED->wlSurface()->resource() && !g_pHyprRenderer->shouldRenderWindow(EMBEDDED))
+                    paceBorrowedSurfaceTree(EMBEDDED->wlSurface()->resource(), NOW, RENDER_MON);
+            }
+        }
+    }
+
+    return m_session->m_borrowFB->getTexture();
+}
+
 void CScreenshareFrame::renderMonitor(Render::CRenderContext& ctx) {
     if ((m_session->m_type != SHARE_MONITOR && m_session->m_type != SHARE_REGION) || done())
         return;
 
     const auto PMONITOR = m_session->monitor();
 
-    auto       TEXTURE = ctx.m_data.pMonitor->resources()->getMirrorTexture();
+    auto       TEXTURE = m_borrowedTexture ? m_borrowedTexture : ctx.m_data.pMonitor->resources()->getMirrorTexture();
     if (!TEXTURE) {
         LOG(Log::ERR, "Invalid source texture");
         return;
@@ -238,6 +377,9 @@ void CScreenshareFrame::renderMonitor(Render::CRenderContext& ctx) {
                           },
                           {0, 0, m_bufferSize.x, m_bufferSize.y});
     ctx.m_data.renderModif.enabled = OLD;
+
+    if (m_borrowedTexture)
+        return;
 
     // render black boxes for noscreenshare
     auto hidePopups = [&](Vector2D popupBaseOffset) {
@@ -564,6 +706,13 @@ bool CScreenshareFrame::copyShm() {
 void CScreenshareFrame::storeTempFB() {
     if (g_pHyprRenderer->context().active())
         return;
+
+    const Render::CScopeGuard clearBorrowedTexture([this] { m_borrowedTexture.reset(); });
+    if (m_session->isBorrowedAgentDesktop()) {
+        m_borrowedTexture = renderBorrowedDesktop();
+        if (!m_borrowedTexture)
+            return;
+    }
 
     if (!m_session->m_tempFB)
         m_session->m_tempFB = g_pHyprRenderer->createFB();

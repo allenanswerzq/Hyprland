@@ -12,9 +12,11 @@
 #include "../managers/eventLoop/EventLoopManager.hpp"
 #include "../managers/fullscreen/FullscreenController.hpp"
 #include "../managers/fullscreen/FullscreenTypes.hpp"
+#include "../managers/screenshare/ScreenshareManager.hpp"
 #include "../render/Renderer.hpp"
 #include "../event/EventBus.hpp"
 #include "../state/MonitorState.hpp"
+#include "../workspace/HLWorkspace.hpp"
 
 #include <hyprgraphics/color/Color.hpp>
 #include <hyprutils/animation/AnimatedVariable.hpp>
@@ -309,9 +311,11 @@ void CHyprAnimationManager::tick() {
 
     // post-damage each owner once (new state) + schedule frames
     for (const auto& owner : owners) {
-        if (owner.window)
+        if (owner.window) {
             damageWindowForPolicies(owner.window, owner.entire, owner.decorations);
-        else if (owner.workspace) {
+            if (const auto WS = owner.window->presentation().workspace(); WS && !WS->visible() && Screenshare::mgr())
+                Screenshare::mgr()->onBorrowedWorkspaceChanged(WS);
+        } else if (owner.workspace) {
             if (owner.entire) {
                 for (auto const& w : Desktop::windowState()->windows()) {
                     if (!validMapped(w) || w->presentation().workspace() != owner.workspace || (w->m_state & Desktop::View::WINDOW_STATE_PINNED))
@@ -348,7 +352,7 @@ void CHyprAnimationManager::frameTick() {
     if (!MANUALTICK && !shouldTickForNext())
         return;
 
-    if UNLIKELY (!g_pCompositor->m_sessionActive || !std::ranges::any_of(State::monitorState()->monitors(), [](const auto& mon) { return mon->m_enabled && mon->m_output; }))
+    if UNLIKELY (!g_pCompositor->m_sessionActive || !std::ranges::any_of(State::monitorState()->renderMonitors(), [](const auto& mon) { return mon->m_enabled && mon->m_output; }))
         return;
 
     if (!m_lastTickValid || m_lastTickTimer.getMillis() >= 1.0f) {

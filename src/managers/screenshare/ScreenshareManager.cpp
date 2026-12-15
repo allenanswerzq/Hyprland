@@ -1,10 +1,14 @@
 #include "ScreenshareManager.hpp"
+#include "../../actors/Actors.hpp"
 #include "../../render/Renderer.hpp"
 #include "../../Compositor.hpp"
+#include "../../desktop/state/GlobalWindowController.hpp"
 #include "../../desktop/view/window/Window.hpp"
 #include "../../desktop/view/window/WindowPresentation.hpp"
+#include "../../output/Monitor.hpp"
 #include "../../protocols/core/Seat.hpp"
 #include "../../state/MonitorState.hpp"
+#include "../../workspace/HLWorkspace.hpp"
 #include "WorkspaceCaptureSource.hpp"
 #include "../permissions/DynamicPermissionManager.hpp"
 #include "hyprland-workspace-image-capture-source-v1.hpp"
@@ -17,6 +21,23 @@ CScreenshareManager::CScreenshareManager() {
 
 void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared) {
     std::erase_if(m_sessions, [&](const WP<CScreenshareSession>& session) { return session.expired(); });
+
+    const auto matchesBorrowedVisibleMonitor = [&](const CScreenshareSession& session) {
+        if (!session.isBorrowedAgentDesktop())
+            return false;
+        const auto SESSION_MON = session.monitor();
+        const auto BORROW_WS   = SESSION_MON ? Actors::borrowWorkspace(SESSION_MON->m_actor) : nullptr;
+        return BORROW_WS && BORROW_WS->visible() && BORROW_WS->m_monitor.lock() == monitor;
+    };
+
+    for (const auto& session : m_sessions) {
+        if (!session || !session->m_sharing || !matchesBorrowedVisibleMonitor(*session))
+            continue;
+
+        const bool HAS_PENDING = std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && frame->m_session == session; });
+        if (!HAS_PENDING)
+            session->m_borrowedDirty = true;
+    }
 
     // if no pending frames, and no sessions are sharing, then unblock ds
     if (m_pendingFrames.empty()) {
@@ -32,11 +53,16 @@ void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared
         if (frame.expired() || !frame->m_shared || frame->done())
             return;
 
-        if (frame->m_session->monitor() != monitor)
-            return;
+        if (frame->m_session->isBorrowedAgentDesktop()) {
+            if (frame->m_session->monitor() != monitor && !matchesBorrowedVisibleMonitor(*frame->m_session))
+                return;
+        } else {
+            if (frame->m_session->monitor() != monitor)
+                return;
 
-        if (!copyFBPrepared && (frame->m_session->m_type == SHARE_MONITOR || frame->m_session->m_type == SHARE_REGION))
-            return;
+            if (!copyFBPrepared && (frame->m_session->m_type == SHARE_MONITOR || frame->m_session->m_type == SHARE_REGION))
+                return;
+        }
 
         if (frame->m_session->m_type == SHARE_WINDOW) {
             CBox geometry = frame->m_session->m_window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
@@ -145,7 +171,7 @@ WP<CScreenshareSession> CScreenshareManager::getManagedSession(eScreenshareType 
             case SHARE_MONITOR: return session->m_session->m_monitor == monitor;
             case SHARE_WINDOW: return session->m_session->m_window == window;
             case SHARE_WORKSPACE: return session->m_session->m_workspace == ws;
-            case SHARE_REGION: return session->m_session->m_monitor == monitor && session->m_session->m_captureBox == captureBox;
+            case SHARE_REGION: return session->m_session->m_monitor == monitor && session->m_session->m_requestedBox == captureBox;
             case SHARE_NONE:
             default: return false;
         }
@@ -194,16 +220,27 @@ bool CScreenshareManager::isOutputBeingSSd(PHLMONITOR monitor) {
 }
 
 bool CScreenshareManager::isOutputDSBlocked(PHLMONITOR monitor) {
-    if (std::ranges::any_of(m_pendingFrames, [monitor](const auto& frame) {
-            return frame && !frame->done() && frame->m_shared && (frame->m_session->m_type == SHARE_WINDOW || frame->m_session->m_type == SHARE_WORKSPACE) &&
-                frame->m_session->monitor() == monitor;
+    const auto matchesBorrowedVisibleMonitor = [&](const CScreenshareSession& session) {
+        if (!session.isBorrowedAgentDesktop())
+            return false;
+        const auto SESSION_MON = session.monitor();
+        const auto BORROW_WS   = SESSION_MON ? Actors::borrowWorkspace(SESSION_MON->m_actor) : nullptr;
+        return BORROW_WS && BORROW_WS->visible() && BORROW_WS->m_monitor.lock() == monitor;
+    };
+
+    if (std::ranges::any_of(m_pendingFrames, [&](const auto& frame) {
+            if (!frame || frame->done() || !frame->m_shared || !frame->m_session)
+                return false;
+            if (matchesBorrowedVisibleMonitor(*frame->m_session))
+                return true;
+            return (frame->m_session->m_type == SHARE_WINDOW || frame->m_session->m_type == SHARE_WORKSPACE) && frame->m_session->monitor() == monitor;
         }))
         return true;
 
-    return std::ranges::any_of(m_sessions, [monitor](const auto& s) {
-        if (!s)
+    return std::ranges::any_of(m_sessions, [&](const auto& s) {
+        if (!s || !s->isActive() || s->isStale())
             return false;
-        return s->isActive() && !s->isStale() && s->monitor() == monitor;
+        return s->monitor() == monitor || matchesBorrowedVisibleMonitor(*s);
     });
 }
 
@@ -215,7 +252,8 @@ CScreenshareManager::SOutputCopyFBState CScreenshareManager::outputCopyFBState(P
     SOutputCopyFBState state;
 
     for (const auto& session : m_sessions) {
-        if (!session || !session->isActive() || (session->m_type != SHARE_MONITOR && session->m_type != SHARE_REGION) || session->m_monitor != monitor)
+        if (!session || !session->isActive() || session->isBorrowedAgentDesktop() || (session->m_type != SHARE_MONITOR && session->m_type != SHARE_REGION) ||
+            session->m_monitor != monitor)
             continue;
 
         state.activeSessions++;
@@ -229,7 +267,7 @@ CScreenshareManager::SOutputCopyFBState CScreenshareManager::outputCopyFBState(P
     }
 
     for (const auto& frame : m_pendingFrames) {
-        if (!frame || frame->done() || !frame->m_shared || frame->m_session->monitor() != monitor)
+        if (!frame || frame->done() || !frame->m_shared || !frame->m_session || frame->m_session->isBorrowedAgentDesktop() || frame->m_session->monitor() != monitor)
             continue;
 
         if (frame->m_session->m_type == SHARE_MONITOR) {
@@ -253,7 +291,20 @@ bool CScreenshareManager::needsWorkspaceCaptureSnapshot(PHLWINDOW window) const 
         return false;
 
     const auto includesWindow = [&](const WP<CScreenshareSession>& session) {
-        if (!session || !session->isActive() || session->m_type != SHARE_WORKSPACE || !session->m_workspace)
+        if (!session || !session->isActive())
+            return false;
+
+        if (session->isBorrowedAgentDesktop()) {
+            const auto SESSION_MON = session->monitor();
+            const auto BORROW_WS   = SESSION_MON ? Actors::borrowWorkspace(SESSION_MON->m_actor) : nullptr;
+            if (!BORROW_WS || BORROW_WS->m_monitor.lock() != MONITOR || window->presentation().workspace() != BORROW_WS)
+                return false;
+
+            return g_pDynamicPermissionManager &&
+                g_pDynamicPermissionManager->clientPermissionMode(session->m_client, PERMISSION_TYPE_SCREENCOPY) == PERMISSION_RULE_ALLOW_MODE_ALLOW;
+        }
+
+        if (session->m_type != SHARE_WORKSPACE || !session->m_workspace)
             return false;
 
         const auto WORKSPACE = session->m_workspace->workspace();
@@ -277,6 +328,98 @@ bool CScreenshareManager::needsWorkspaceCaptureSnapshot(PHLWINDOW window) const 
     return std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && includesWindow(frame->m_session); });
 }
 
+bool CScreenshareManager::isBorrowedWorkspaceCaptured(const PHLWORKSPACE& workspace) const {
+    if (!workspace)
+        return false;
+
+    const auto capturesWorkspace = [&](const WP<CScreenshareSession>& session) {
+        if (!session || !session->isBorrowedAgentDesktop())
+            return false;
+        const auto SESSION_MON = session->monitor();
+        return SESSION_MON && Actors::borrowWorkspace(SESSION_MON->m_actor) == workspace;
+    };
+
+    for (const auto& session : m_sessions) {
+        if (session && session->m_sharing && capturesWorkspace(session))
+            return true;
+    }
+
+    return std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && capturesWorkspace(frame->m_session); });
+}
+
+void CScreenshareManager::onBorrowedWorkspaceChanged(const PHLWORKSPACE& workspace) {
+    if (!workspace || workspace->visible())
+        return;
+
+    for (const auto& session : m_sessions) {
+        if (!session || !session->isBorrowedAgentDesktop())
+            continue;
+
+        const auto AGENT_MON = session->monitor();
+        if (!AGENT_MON || Actors::borrowWorkspace(AGENT_MON->m_actor) != workspace)
+            continue;
+
+        session->m_borrowedDirty = true;
+
+        const bool HAS_PENDING = std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && frame->m_session == session; });
+        if (!session->m_sharing && !HAS_PENDING)
+            continue;
+
+        AGENT_MON->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+        if (g_pHyprRenderer)
+            g_pHyprRenderer->damageMonitor(AGENT_MON);
+    }
+}
+
+void CScreenshareManager::onAgentDesktopBorrowChanged(Actors::ActorID agent) {
+    const auto AGENT_MON = Actors::monitorOf(agent);
+    if (AGENT_MON && AGENT_MON->resources())
+        AGENT_MON->resources()->invalidateMirrorFB();
+
+    const bool BORROWED     = Actors::desktopBorrowed(agent);
+    bool       needsRefresh = false;
+
+    for (const auto& session : m_sessions) {
+        if (!session || !session->isActive() || (session->m_type != SHARE_MONITOR && session->m_type != SHARE_REGION))
+            continue;
+
+        if (session->monitor() != AGENT_MON)
+            continue;
+
+        session->m_borrowedDirty = true;
+        if (!BORROWED && session->m_borrowFB && session->m_borrowFB->isAllocated())
+            session->m_borrowFB->release();
+
+        const bool HAS_PENDING = std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && frame->m_session == session; });
+        if (session->m_sharing || HAS_PENDING)
+            needsRefresh = true;
+    }
+
+    if (AGENT_MON && needsRefresh) {
+        AGENT_MON->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+        if (g_pHyprRenderer)
+            g_pHyprRenderer->damageMonitor(AGENT_MON);
+    }
+
+    if (Desktop::globalWindowController())
+        Desktop::globalWindowController()->updateSuspendedStates();
+}
+
 CScreenshareManager::SManagedSession::SManagedSession(UP<CScreenshareSession>&& session) : m_session(std::move(session)) {
-    ;
+    // a new client can get a freed client's address and inherit its managed session.
+    // stop on client destroy so that we never inherit a stale one, as it won't block DS.
+    wl_list_init(&clientDestroyListener.link);
+    clientDestroyListener.notify = [](wl_listener* listener, void* data) {
+        SManagedSession* managed = wl_container_of(listener, managed, clientDestroyListener);
+        wl_list_remove(&listener->link);
+        wl_list_init(&listener->link);
+        managed->m_session->stop();
+    };
+
+    if (m_session->m_client)
+        wl_client_add_destroy_listener(m_session->m_client, &clientDestroyListener);
+}
+
+CScreenshareManager::SManagedSession::~SManagedSession() {
+    wl_list_remove(&clientDestroyListener.link);
 }

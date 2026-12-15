@@ -6,6 +6,7 @@
 #include "../../../Compositor.hpp"
 #include "../../../managers/TokenManager.hpp"
 #include "../../../managers/fullscreen/FullscreenController.hpp"
+#include "../../../actors/Actors.hpp"
 #include "../../../desktop/state/FocusState.hpp"
 #include "../../../protocols/types/ContentType.hpp"
 #include "../../../config/shared/parserUtils/ParserUtils.hpp"
@@ -434,7 +435,7 @@ bool CWindowRule::matches(PHLWINDOW w, bool allowEnvLookup) {
                     return false;
                 break;
             case RULE_PROP_FOCUS:
-                if (!engine->match(Desktop::focusState()->window() == w))
+                if (!engine->match(Actors::isFocused(w)))
                     return false;
                 break;
             case RULE_PROP_GROUP:

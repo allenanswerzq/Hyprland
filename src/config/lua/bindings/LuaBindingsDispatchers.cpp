@@ -220,7 +220,7 @@ static int dsp_submap(lua_State* L) {
 }
 
 static int dsp_pass(lua_State* L) {
-    const auto PWINDOW = Desktop::viewState()->query().selector(lua_tostring(L, lua_upvalueindex(1))).runWindow();
+    const auto PWINDOW = Internal::resolveWindowStr(lua_tostring(L, lua_upvalueindex(1)));
     if (!PWINDOW)
         return Internal::dispatcherError(L, "hl.pass: window not found", WARN, C_NOTFOUND);
 
@@ -606,7 +606,7 @@ static int dsp_swapWithWindow(lua_State* L) {
     auto       source = Internal::windowFromUpval(L, 1);
 
     const auto targetSelector = lua_tostring(L, lua_upvalueindex(2));
-    const auto target         = Desktop::viewState()->query().selector(targetSelector).runWindow();
+    const auto target         = Internal::resolveWindowStr(targetSelector);
     if (!target)
         return Internal::dispatcherError(L, "hl.window.swap: target window not found", WARN, C_NOTFOUND);
 
@@ -1100,7 +1100,7 @@ static int dsp_focusMonitor(lua_State* L) {
 }
 
 static int dsp_focusWindowBySelector(lua_State* L) {
-    const auto PWINDOW = Desktop::viewState()->query().selector(lua_tostring(L, lua_upvalueindex(1))).runWindow();
+    const auto PWINDOW = Internal::resolveWindowStr(lua_tostring(L, lua_upvalueindex(1)));
     if (!PWINDOW)
         return Internal::dispatcherError(L, "hl.focus: window not found", WARN, C_NOTFOUND);
     return Internal::checkResult(L, CA::focus(PWINDOW));
