@@ -9,6 +9,7 @@
 #include "../../managers/input/InputManager.hpp"
 #include "../../managers/screenshare/ScreenshareManager.hpp"
 #include "../../output/Monitor.hpp"
+#include "../../actors/Actors.hpp"
 #include "../../embed/WindowEmbeds.hpp"
 
 using namespace Desktop;
@@ -225,6 +226,8 @@ void CSubsurface::onCommit() {
         // A window shown inside another one (src/embed) is seen through its host, though its own
         // workspace is hidden: a commit redraws the host's box.
         if (m_windowParent->mapped() && Embed::damageThroughHost(m_windowParent.lock())) {
+            if (!m_wlSurface->resource()->m_current.damage.empty() || !m_wlSurface->resource()->m_current.bufferDamage.empty())
+                Actors::noteWindowCommit(m_windowParent.lock());
             m_lastPosition = m_subsurface->m_position;
             return;
         }
@@ -236,6 +239,9 @@ void CSubsurface::onCommit() {
     }
 
     const auto COORDS = coordsGlobal();
+
+    if (const auto WIN = m_windowParent.lock(); WIN && (!m_wlSurface->resource()->m_current.damage.empty() || !m_wlSurface->resource()->m_current.bufferDamage.empty()))
+        Actors::noteWindowCommit(WIN);
 
     g_pHyprRenderer->damageSurface(m_wlSurface->resource(), COORDS.x, COORDS.y);
 

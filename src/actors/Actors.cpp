@@ -2,10 +2,12 @@
 
 #include "ActorRegistry.hpp"
 #include "AgentManager.hpp"
+#include "AgentSeat.hpp"
 
 #include "../debug/log/Logger.hpp"
 #include "../desktop/view/LayerSurface.hpp"
 #include "../desktop/view/window/Window.hpp"
+#include "../embed/WindowEmbeds.hpp"
 #include "../output/Monitor.hpp"
 #include "../protocols/core/Compositor.hpp"
 #include "../state/MonitorState.hpp"
@@ -263,4 +265,25 @@ Actors::ActorID Actors::eventAudience(const SEventSubject& subject) {
 void Actors::postAgentEvent(ActorID agent, const IPC::Socket2::SEvent& event) {
     if (g_pAgentManager)
         g_pAgentManager->postEvent(agent, event);
+}
+
+void Actors::noteWindowCommit(const PHLWINDOW& window) {
+    if (!window || !g_pAgentManager)
+        return;
+
+    const auto bump = [](ActorID actor) {
+        if (!isAgent(actor))
+            return;
+        if (const auto SEAT = g_pAgentManager->seat(actor); SEAT)
+            SEAT->noteCommit();
+    };
+
+    const auto CONTROLLER = controllerOf(window);
+    bump(CONTROLLER);
+
+    if (const auto HOST = Embed::hostOf(window); HOST) {
+        const auto HOST_CONTROLLER = controllerOf(HOST);
+        if (HOST_CONTROLLER != CONTROLLER)
+            bump(HOST_CONTROLLER);
+    }
 }

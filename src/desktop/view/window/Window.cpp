@@ -1910,7 +1910,11 @@ void CWindow::commitWindow(bool initialCommit) {
     if (!m_workspace->visible()) {
         if (Screenshare::mgr())
             Screenshare::mgr()->onBorrowedWorkspaceChanged(m_workspace);
-        Embed::damageThroughHost(m_self.lock());
+        if (Embed::damageThroughHost(m_self.lock())) {
+            const auto RES = wlSurface() ? wlSurface()->resource() : nullptr;
+            if (RES && (!RES->m_current.damage.empty() || !RES->m_current.bufferDamage.empty()))
+                Actors::noteWindowCommit(m_self.lock());
+        }
         return;
     }
 
@@ -1918,6 +1922,8 @@ void CWindow::commitWindow(bool initialCommit) {
 
     // damageSurface consumes damage, so snapshot it for the tearing check below
     const bool HADDAMAGE = !wlSurface()->resource()->m_current.damage.empty() || !wlSurface()->resource()->m_current.bufferDamage.empty();
+    if (HADDAMAGE)
+        Actors::noteWindowCommit(m_self.lock());
 
     const auto POSITION = position(GEOMETRIC_CURRENT);
     g_pHyprRenderer->damageSurface(wlSurface()->resource(), POSITION.x, POSITION.y, 1.0 / m_backend->surfaceScale());

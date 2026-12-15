@@ -69,6 +69,20 @@ ActorID CAgentSeat::actor() const {
     return m_actor;
 }
 
+void CAgentSeat::noteCommit() {
+    m_commitCount++;
+    m_lastCommit = Time::steadyNow();
+}
+
+uint64_t CAgentSeat::commitCount() const {
+    return m_commitCount;
+}
+
+uint64_t CAgentSeat::idleMs() const {
+    const auto ELAPSED = std::chrono::duration_cast<std::chrono::milliseconds>(Time::steadyNow() - m_lastCommit).count();
+    return ELAPSED > 0 ? sc<uint64_t>(ELAPSED) : 0;
+}
+
 void CAgentSeat::addKeyboard(SP<IKeyboard> keyboard) {
     if (!keyboard)
         return;

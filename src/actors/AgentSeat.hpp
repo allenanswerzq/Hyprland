@@ -10,6 +10,7 @@
 #include "../helpers/math/Math.hpp"
 #include "../helpers/memory/Memory.hpp"
 #include "../helpers/signal/Signal.hpp"
+#include "../helpers/time/Time.hpp"
 
 struct wl_client;
 class CWLSurfaceResource;
@@ -63,6 +64,12 @@ namespace Actors {
 
         // Called when the agent's monitor appears or changes size.
         void onMonitorChanged();
+
+        // Records a damaged surface commit on this agent's desktop so clients can wait for
+        // drawing to settle without polling screenshots.
+        void     noteCommit();
+        uint64_t commitCount() const;
+        uint64_t idleMs() const;
 
       private:
         struct SKeyboard {
@@ -133,5 +140,8 @@ namespace Actors {
 
         SP<CSeatGrab>                      m_popupGrab;
         std::vector<WP<CXDGPopupResource>> m_grabbedPopups;
+
+        uint64_t                           m_commitCount = 0;
+        Time::steady_tp                    m_lastCommit  = Time::steadyNow();
     };
 }

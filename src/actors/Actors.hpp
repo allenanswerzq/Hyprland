@@ -147,6 +147,9 @@ namespace Actors {
     ActorID eventAudience(const SEventSubject& subject);
     // Sends an event to an agent's socket2. IPC::Socket2 calls it for events of agents.
     void postAgentEvent(ActorID agent, const IPC::Socket2::SEvent& event);
+    // Records a damaged surface commit for an agent-controlled window (or an agent host window
+    // that embeds it) so agent IPC can report commit count and idle time.
+    void noteWindowCommit(const PHLWINDOW& window);
 
     // ------------------------------------------------------------------ focus and input
 

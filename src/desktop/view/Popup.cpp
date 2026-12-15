@@ -18,6 +18,7 @@
 #include "../../render/OpenGL.hpp"
 #include "../../output/Monitor.hpp"
 #include "../../state/MonitorState.hpp"
+#include "../../actors/Actors.hpp"
 #include <array>
 #include <ranges>
 
@@ -354,6 +355,9 @@ void CPopup::onCommit(bool ignoreSiblings) {
 
     if (!ignoreSiblings && subsurfaceHead())
         subsurfaceHead()->recheckDamageForSubsurfaces();
+
+    if (const auto WIN = m_windowOwner.lock(); WIN && (!m_wlSurface->resource()->m_current.damage.empty() || !m_wlSurface->resource()->m_current.bufferDamage.empty()))
+        Actors::noteWindowCommit(WIN);
 
     g_pHyprRenderer->damageSurface(m_wlSurface->resource(), COORDS.x, COORDS.y);
 

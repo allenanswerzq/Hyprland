@@ -147,8 +147,10 @@ static std::string windowData(const PHLWINDOW& w, bool json, bool focused, bool 
 }
 
 // The agent's monitor, at 0,0 like every agent monitor its clients see.
-static std::string monitorData(const PHLMONITOR& m, bool json, bool borrowed) {
+static std::string monitorData(const PHLMONITOR& m, bool json, bool borrowed, const CAgentSeat* seat) {
     const auto WORKSPACE = m->m_activeWorkspace ? m->m_activeWorkspace->addressableName() : std::string{};
+    const auto COMMITS   = seat ? seat->commitCount() : uint64_t{0};
+    const auto IDLE_MS   = seat ? seat->idleMs() : uint64_t{0};
 
     if (json) {
         return std::format(R"#([{{
@@ -163,14 +165,18 @@ static std::string monitorData(const PHLMONITOR& m, bool json, bool borrowed) {
     "transform": {},
     "activeWorkspace": "{}",
     "focused": true,
-    "borrowed": {}
+    "borrowed": {},
+    "commits": {},
+    "idleMs": {}
 }}])#",
                            m->m_id, escapeJSONStrings(m->m_name), sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, m->m_scale, sc<int>(m->m_transform),
-                           escapeJSONStrings(WORKSPACE), borrowed ? "true" : "false");
+                           escapeJSONStrings(WORKSPACE), borrowed ? "true" : "false", COMMITS, IDLE_MS);
     }
 
-    return std::format("Monitor {} (ID {}):\n\t{}x{}@{:.5f} at 0x0\n\tactive workspace: {}\n\tscale: {:.2f}\n\ttransform: {}\n\tfocused: yes\n\tborrowed: {}\n\n", m->m_name,
-                       m->m_id, sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, WORKSPACE, m->m_scale, sc<int>(m->m_transform), borrowed ? "yes" : "no");
+    return std::format(
+        "Monitor {} (ID {}):\n\t{}x{}@{:.5f} at 0x0\n\tactive workspace: {}\n\tscale: {:.2f}\n\ttransform: {}\n\tfocused: yes\n\tborrowed: {}\n\tcommits: {}\n\tidleMs: {}\n\n",
+        m->m_name, m->m_id, sc<int>(m->m_pixelSize.x), sc<int>(m->m_pixelSize.y), m->m_refreshRate, WORKSPACE, m->m_scale, sc<int>(m->m_transform), borrowed ? "yes" : "no",
+        COMMITS, IDLE_MS);
 }
 
 std::expected<UP<CAgentIPC>, std::string> CAgentIPC::create(ActorID actor, std::string directory) {
@@ -231,7 +237,7 @@ void CAgentIPC::registerCommands() {
             if (!MONITOR)
                 return JSON ? "[]" : "no monitor";
 
-            return monitorData(MONITOR, JSON, desktopBorrowed(ACTOR));
+            return monitorData(MONITOR, JSON, desktopBorrowed(ACTOR), seatOf(ACTOR));
         },
     });
 
